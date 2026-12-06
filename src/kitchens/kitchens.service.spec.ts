@@ -20,7 +20,7 @@ describe('KitchensService', () => {
 
     const result = await service.getAssignedKitchenIdForDate(
       'cook-1',
-      new Date(2026, 7, 15),
+      new Date('2026-08-15T00:00:00-06:00'),
     );
 
     expect(result).toBe('kitchen-2');
