@@ -12,7 +12,8 @@ las terminales. Usar una aplicación y una base separadas para pruebas. No copia
 ## Compilación y migraciones
 
 - El buildpack debe detectar este repositorio como raíz de la aplicación Node.
-- `heroku-postbuild` genera el cliente Prisma y compila NestJS.
+- `heroku-postbuild` genera únicamente el cliente Prisma y compila NestJS.
+  El diagrama ERD se genera por separado en desarrollo.
 - El `Procfile` inicia `npm run start:prod` y ejecuta `prisma migrate deploy` en
   release. Prisma se declara como dependencia de ejecución para que esté disponible
   después de la poda de dependencias de desarrollo.
@@ -50,9 +51,27 @@ Configurar en Heroku, sin guardar secretos en Git:
   sesiones usando una cuenta y base de pruebas antes de producción.
 
 Las credenciales iniciales del administrador se configuran únicamente para el
-bootstrap controlado. No ejecutar `npm run db:setup` en producción: incluye
-`prisma db push`. El seed requiere sus propias dependencias y, si se configura
-`SEED_ADMIN_FORCE_OVERWRITE=true`, puede reemplazar credenciales existentes.
+bootstrap controlado. Heroku aplica las migraciones mediante el comando
+`release` del `Procfile`. Ejecutar el seed por separado y comprobar que las
+dependencias de TypeScript estén disponibles. Si se configura
+`SEED_ADMIN_FORCE_OVERWRITE=true`, el seed puede reemplazar credenciales existentes.
+
+## Conexión desde App-Factura
+
+En la terminal Windows de pruebas, guardar `VITE_API_BASE_URL` con la URL HTTPS
+de la API en el archivo local `.env.heroku.local` de App-Factura. Agregar
+`http://localhost:5173` y `http://127.0.0.1:5173` a `CORS_ORIGINS` en el backend
+de pruebas y comprobar `/health/ready` antes de abrir la caja.
+
+```powershell
+npm run dev -- --mode heroku --strictPort
+```
+
+Para pruebas con suspensión automática, usar un solo dyno web Eco y PostgreSQL
+Essential-0. Eco duerme tras 30 minutos sin tráfico y despierta cuando llega una
+solicitud. Cerrar App-Factura al terminar la prueba para detener sus consultas
+en segundo plano. PostgreSQL permanece disponible y se factura mientras esté
+aprovisionado. No configurar monitores que consulten periódicamente la API.
 
 ## Bloqueos para producción
 
