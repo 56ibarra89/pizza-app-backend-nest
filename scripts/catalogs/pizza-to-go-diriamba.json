@@ -1,0 +1,108 @@
+{
+  "kitchen": "Cocina 1",
+  "pending": [
+    "Confirmar si la pizza Blanca se ofrece como Calzone y su precio.",
+    "Confirmar qué presentación de té frío debe ofrecerse en cada combo. Los combos preparados incluyen Coca Cola de 1 o 2 L según el tamaño."
+  ],
+  "categories": [
+    {
+      "name": "Pizzas",
+      "aliases": ["Pizza"],
+      "products": [
+        ["Solo Queso", {"grande":410,"mediana":305,"personal":165,"calzone":165}],
+        ["Especial To Go", {"grande":540,"mediana":405,"personal":215,"calzone":215}, "Jamón, salami, pepperoni, hongos y aceitunas negras."],
+        ["Suprema", {"grande":540,"mediana":405,"personal":215,"calzone":215}, "Jamón, pepperoni, chorizo italiano, hongos, cebolla y chiltoma."],
+        ["Especial de Carne", {"grande":540,"mediana":405,"personal":215,"calzone":215}, "Jamón, salami, pepperoni, bacon y chorizo italiano."],
+        ["Vegetariana", {"grande":490,"mediana":390,"personal":200,"calzone":200}, "Tomate, cebolla, chiltoma, hongos y aceitunas negras."],
+        ["Hawaiana", {"grande":490,"mediana":365,"personal":205,"calzone":205}, "Jamón y piña."],
+        ["Súper Hawaiana", {"grande":535,"mediana":390,"personal":215,"calzone":215}, "Jamón, piña y bacon."],
+        ["Blanca", {"grande":410,"mediana":305,"personal":165}, "Salsa de ajo, orégano, mantequilla y mozzarella."],
+        ["Pan con Ajo", 125, "Acompañado de salsa marinera."],
+        ["Trozo To Go", 85, "Trozo de pizza de jamón."]
+      ],
+      "extras": [
+        ["Borde de Queso", {"grande":90,"mediana":60,"personal":45}],
+        ["Jamón", {"grande":40,"mediana":30,"personal":20,"calzone":20}],
+        ["Salami", {"grande":40,"mediana":30,"personal":20,"calzone":20}],
+        ["Pepperoni", {"grande":60,"mediana":40,"personal":25,"calzone":25}],
+        ["Bacon", {"grande":40,"mediana":30,"personal":20,"calzone":20}],
+        ["Chorizo Italiano", {"grande":50,"mediana":35,"personal":25,"calzone":25}],
+        ["Hongos", {"grande":60,"mediana":45,"personal":25,"calzone":25}],
+        ["Piña", {"grande":50,"mediana":30,"personal":20,"calzone":20}],
+        ["Aceitunas Negras", {"grande":60,"mediana":40,"personal":25,"calzone":25}],
+        ["Tomate", {"grande":35,"mediana":25,"personal":20,"calzone":20}],
+        ["Cebolla", {"grande":30,"mediana":25,"personal":15,"calzone":15}],
+        ["Chiltoma", {"grande":30,"mediana":25,"personal":15,"calzone":15}],
+        ["Jalapeño", {"grande":30,"mediana":25,"personal":15,"calzone":15}],
+        ["Extra Queso", {"grande":80,"mediana":60,"personal":40,"calzone":40}],
+        ["Extra Salsa", {"grande":35,"mediana":30,"personal":20,"calzone":20}]
+      ]
+    },
+    {
+      "name": "Platillos Mexicanos",
+      "products": [
+        ["Quesadillas", 205, "Tortilla de harina con pollo, cebolla, chiltoma y mozzarella. Incluye crema dulce y lechuga."],
+        ["Tacos Mexicanos", 205, "Pechuga de pollo a la plancha con cebolla, chiltoma y mozzarella. Incluye crema dulce y lechuga."],
+        ["Nachos Fajitas", 320, "Pollo a la plancha, cebolla, chiltoma, aceitunas negras, jalapeños, mozzarella, cheddar y crema dulce."],
+        ["Nachos Fajitas Mixtos", 415, "Pollo y res a la plancha, cebolla, chiltoma, aceitunas negras, jalapeños, mozzarella, cheddar y crema dulce."]
+      ],
+      "extras": [["Carne",85],["Pollo",60],["Queso Mozzarella",50],["Crema Dulce",20],["Salsa Taquera",20]]
+    },
+    {
+      "name": "Submarinos",
+      "products": [
+        ["Submarino de Pollo", 165, "Pollo a la plancha, bacon, aderezo ranch, lechuga, tomate y mozzarella."],
+        ["Submarino Vegetariano", 160, "Hongos, aceitunas negras, cebolla, chiltoma a la plancha y mozzarella."],
+        ["Submarino Clásico Italiano", 160, "Jamón, salami, pepperoni, bacon, lechuga y mozzarella."]
+      ]
+    },
+    {
+      "name": "Papas",
+      "products": [["Papas Fritas",75],["Papas Colocho",95],["Papas Cheddar",105]],
+      "extras": [["Extra Queso Cheddar",25]]
+    },
+    {
+      "name": "Alitas de Pollo",
+      "aliases": ["Alitas"],
+      "products": [
+        ["Alitas de Pollo", {"6 piezas":210,"12 piezas":325}, "Incluyen papas fritas. Empanizadas u originales. Las originales se pueden pedir con salsa picante o barbacoa."],
+        ["Caja Don Juan", 790, "24 alitas, 2 órdenes de papas fritas, 2 de papas colocho, queso cheddar y salsa ranch."]
+      ],
+      "extras": [["Extra de Salsa",{"6 piezas":25,"12 piezas":25}]]
+    },
+    {
+      "name": "Hamburguesas",
+      "products": [
+        ["Hamburguesa Sencilla", 150, "Res, lechuga, tomate, cebolla, pepino, queso amarillo y salsa."],
+        ["Hamburguesa Especial", 165, "Res, lechuga, tomate, pepino, bacon, jamón, queso amarillo y salsa."],
+        ["Hamburguesa de Pollo", 165, "Pechuga a la plancha, lechuga, tomate, pepino, queso amarillo y salsa."]
+      ]
+    },
+    {
+      "name": "Postres",
+      "products": [
+        ["Torta Cuadrada de Vainilla", 600],
+        ["Fresa y Almendras", {"entero":650,"trozo":95}],
+        ["Chocolate", {"entero":650,"trozo":95}],
+        ["Selva Negra", {"entero":650,"trozo":95}],
+        ["Pastel de Limón", {"entero":550,"trozo":85}]
+      ]
+    },
+    {
+      "name": "Bebidas",
+      "products": [["Agua 12 Oz",25],["Té Frío Limón",35],["Gaseosa",30],["Hi-C",25],["Powerade",35],["Coca Cola 1 L",45],["Coca Cola 2 L",75],["Coca Cola 3 L",80],["Pichel de Té Frío",95]]
+    },
+    {"name": "Combos", "products": []}
+  ],
+  "combos": [
+    ["Combo 1 Grande", 950, "Especial de Carne", "grande"],
+    ["Combo 1 Mediana", 670, "Especial de Carne", "mediana"],
+    ["Combo 2 Grande", 950, "Especial To Go", "grande"],
+    ["Combo 2 Mediana", 665, "Especial To Go", "mediana"],
+    ["Combo 3 Grande", 950, "Suprema", "grande"],
+    ["Combo 3 Mediana", 670, "Suprema", "mediana"],
+    ["Combo 4 Grande", 940, "Súper Hawaiana", "grande"],
+    ["Combo 4 Mediana", 655, "Súper Hawaiana", "mediana"]
+  ],
+  "packaging": [{"name":"Grande","price":50},{"name":"Mediana","price":20},{"name":"Personal","price":15}]
+}

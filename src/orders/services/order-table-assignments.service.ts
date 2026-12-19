@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { KitchenStatus, OrderStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -10,10 +11,15 @@ import {
   lockOrderTables,
   occupyOrderTables,
 } from '../repositories/order-table-occupancy';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 @Injectable()
 export class OrderTableAssignmentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   async replace(
     orderId: string,
@@ -137,6 +143,13 @@ export class OrderTableAssignmentsService {
           where: { id: { in: affectedOrderIds } },
           data: { updatedAt: new Date() },
         });
+      }
+      for (const affectedOrderId of affectedOrderIds) {
+        await this.syncOutbox?.recordOrderById(
+          transaction,
+          affectedOrderId,
+          'UPSERT',
+        );
       }
       return affectedOrderIds;
     });

@@ -43,6 +43,25 @@ export class BackupConfigDto {
   @IsInt()
   @Min(1)
   retentionDays: number = 30;
+
+  @ApiProperty({
+    description:
+      'Espacio libre mínimo en disco (MB) antes de emitir alerta de disco bajo',
+    default: 2048,
+  })
+  @IsInt()
+  @Min(128)
+  minFreeDiskMb: number = 2048;
+
+  @ApiProperty({
+    description:
+      'Cantidad de fallos consecutivos de respaldo para emitir alerta crítica',
+    default: 2,
+  })
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  failureAlertThreshold: number = 2;
 }
 
 export class UpdateBackupConfigDto {
@@ -75,4 +94,17 @@ export class UpdateBackupConfigDto {
   @IsInt()
   @Min(1)
   retentionDays?: number;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsInt()
+  @Min(128)
+  minFreeDiskMb?: number;
+
+  @ApiProperty({ required: false })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(20)
+  failureAlertThreshold?: number;
 }

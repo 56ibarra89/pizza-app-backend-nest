@@ -16,6 +16,8 @@ import type { UpdateAccessRoleDto } from './dto/update-access-role.dto';
 import {
   ADMIN_ONLY_PERMISSIONS,
   DEFAULT_ROLE_PERMISSIONS,
+  OWNER_READONLY_PERMISSIONS,
+  OWNER_READONLY_ROLE_CODE,
   PERMISSION_CATALOG,
   SYSTEM_ROLE_NAMES,
 } from './permission-catalog';
@@ -95,6 +97,32 @@ export class AccessControlService implements OnModuleInit {
         await tx.user.updateMany({
           where: { role: toDbRole(role), accessRoleId: null },
           data: { accessRoleId: accessRole.id },
+        });
+      }
+
+      const ownerReadOnlyRole = await tx.accessRole.upsert({
+        where: { code: OWNER_READONLY_ROLE_CODE },
+        create: {
+          code: OWNER_READONLY_ROLE_CODE,
+          name: 'Dueño (Solo Consulta)',
+          description:
+            'Rol de solo lectura para consultar ventas, pedidos, facturas y PDFs sin permisos operativos de escritura',
+          baseRole: UserRole.ADMIN,
+          isSystem: true,
+        },
+        update: { isSystem: true },
+      });
+
+      const ownerConfiguredCount = await tx.rolePermission.count({
+        where: { roleId: ownerReadOnlyRole.id },
+      });
+      if (ownerConfiguredCount === 0) {
+        await tx.rolePermission.createMany({
+          data: OWNER_READONLY_PERMISSIONS.map((code) => ({
+            roleId: ownerReadOnlyRole.id,
+            permissionId: permissionByCode.get(code)!,
+          })),
+          skipDuplicates: true,
         });
       }
 
@@ -437,6 +465,7 @@ export class AccessControlService implements OnModuleInit {
       'cash.close': ['cash.status', 'cash.read'],
       'cash.configure': ['cash.read'],
       'reports.export': ['reports.read'],
+      'owner.read': ['home.access', 'settings.read'],
       'customers.manage': ['customers.read'],
       'promotions.manage': ['promotions.read'],
       'settings.manage': ['settings.read'],

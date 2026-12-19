@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { Cupon } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 import type {
   CreateCouponPromotionData,
   ICouponPromotionsRepository,
@@ -9,7 +10,10 @@ import type {
 
 @Injectable()
 export class PrismaCouponPromotionsRepository implements ICouponPromotionsRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   list(): Promise<Cupon[]> {
     return this.prisma.cupon.findMany({
@@ -44,7 +48,13 @@ export class PrismaCouponPromotionsRepository implements ICouponPromotionsReposi
         });
       }
     }
-    return this.prisma.cupon.create({ data });
+    const created = await this.prisma.cupon.create({ data });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCouponById(tx, created.id);
+      });
+    }
+    return created;
   }
 
   async update(id: number, data: UpdateCouponPromotionData): Promise<Cupon> {
@@ -65,7 +75,13 @@ export class PrismaCouponPromotionsRepository implements ICouponPromotionsReposi
         });
       }
     }
-    return this.prisma.cupon.update({ where: { id }, data });
+    const updated = await this.prisma.cupon.update({ where: { id }, data });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCouponById(tx, updated.id);
+      });
+    }
+    return updated;
   }
 
   async delete(id: number): Promise<void> {
@@ -73,5 +89,10 @@ export class PrismaCouponPromotionsRepository implements ICouponPromotionsReposi
       where: { id },
       data: { deletedAt: new Date() },
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCouponById(tx, id);
+      });
+    }
   }
 }

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { CorrelativoStatus, DocumentType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -10,10 +11,15 @@ import { acquireCorrelativoLock } from '../../common/database/correlativo-lock.u
 import type { ICorrelativosRepository } from '../interfaces/correlativos.repository';
 import type { CorrelativoEntity } from '../entities/correlativo.entity';
 import { formatInvoiceNumber } from '../validators/invoice-number';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 @Injectable()
 export class PrismaCorrelativosRepository implements ICorrelativosRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   async getAll(): Promise<CorrelativoEntity[]> {
     const rows = await this.prisma.correlativo.findMany({
@@ -79,6 +85,11 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
       const created = await tx.correlativo.create({
         data: params,
       });
+      await this.syncOutbox?.recordCorrelativoById(
+        tx as never,
+        created.id,
+        created.createdAt,
+      );
       return this.map(created);
     };
 
@@ -195,6 +206,11 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
         where: { id },
         data: params,
       });
+      await this.syncOutbox?.recordCorrelativoById(
+        tx as never,
+        updated.id,
+        new Date(),
+      );
       return this.map(updated);
     };
 
@@ -319,6 +335,7 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
           status: newStatus,
         },
       });
+      await this.syncOutbox?.recordCorrelativoById(tx, active.id, now);
 
       return {
         correlativoId: active.id,

@@ -36,10 +36,15 @@ export async function assertOrderTableDestinations(
       ...(affectedOrderIds.length && { orderId: { notIn: affectedOrderIds } }),
       order: { status: { notIn: [OrderStatus.PAID, OrderStatus.CANCELLED] } },
     },
-    select: { tableId: true },
+    select: { tableId: true, orderId: true },
   });
   if (conflict) {
-    throw new ConflictException('Una o más mesas de destino ya tienen otra cuenta activa.');
+    throw new ConflictException({
+      code: 'TABLE_ALREADY_HAS_ACTIVE_ORDER',
+      message: 'Una o más mesas de destino ya tienen otra cuenta activa.',
+      tableId: conflict.tableId,
+      orderId: conflict.orderId,
+    });
   }
 }
 

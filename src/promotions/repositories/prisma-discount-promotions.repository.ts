@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 import type {
   CreateDiscountPromotionData,
   DiscountWithRelations,
@@ -14,7 +15,10 @@ export class PrismaDiscountPromotionsRepository implements IDiscountPromotionsRe
     categories: true,
   } as const;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   list(): Promise<DiscountWithRelations[]> {
     return this.prisma.discountPromotion.findMany({
@@ -31,10 +35,10 @@ export class PrismaDiscountPromotionsRepository implements IDiscountPromotionsRe
     });
   }
 
-  create(data: CreateDiscountPromotionData): Promise<DiscountWithRelations> {
+  async create(data: CreateDiscountPromotionData): Promise<DiscountWithRelations> {
     const { productIds, categoryIds, ...fields } = data;
 
-    return this.prisma.discountPromotion.create({
+    const created = await this.prisma.discountPromotion.create({
       data: {
         ...fields,
         ...(productIds?.length
@@ -54,15 +58,21 @@ export class PrismaDiscountPromotionsRepository implements IDiscountPromotionsRe
       },
       include: this.includeRelations,
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordDiscountPromotionById(tx, created.id);
+      });
+    }
+    return created;
   }
 
-  update(
+  async update(
     id: number,
     data: UpdateDiscountPromotionData,
   ): Promise<DiscountWithRelations> {
     const { productIds, categoryIds, ...fields } = data;
 
-    return this.prisma.discountPromotion.update({
+    const updated = await this.prisma.discountPromotion.update({
       where: { id },
       data: {
         ...fields,
@@ -85,6 +95,12 @@ export class PrismaDiscountPromotionsRepository implements IDiscountPromotionsRe
       },
       include: this.includeRelations,
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordDiscountPromotionById(tx, updated.id);
+      });
+    }
+    return updated;
   }
 
   async delete(id: number): Promise<void> {
@@ -92,5 +108,10 @@ export class PrismaDiscountPromotionsRepository implements IDiscountPromotionsRe
       where: { id },
       data: { deletedAt: new Date() },
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordDiscountPromotionById(tx, id);
+      });
+    }
   }
 }

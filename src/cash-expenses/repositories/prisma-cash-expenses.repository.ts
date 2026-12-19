@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CashExpense,
@@ -17,10 +18,15 @@ import {
 } from '../interfaces/cash-expenses.repository';
 import { CashExpenseEntity } from '../entities/cash-expense.entity';
 import { CashExpenseCategoryDto } from '../dto/cash-expense-category.dto';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 @Injectable()
 export class PrismaCashExpensesRepository implements ICashExpensesRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   async create(data: CreateCashExpenseParams): Promise<CashExpenseEntity> {
     const executeCreate = async (tx: Prisma.TransactionClient) => {
@@ -88,6 +94,7 @@ export class PrismaCashExpensesRepository implements ICashExpensesRepository {
           cashierSnapshotName: data.cashierSnapshotName,
         },
       });
+      await this.syncOutbox?.recordCashExpenseById(tx, created.id);
 
       return this.map(created);
     };

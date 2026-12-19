@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 import type {
   CreateHappyHourPromotionData,
   HappyHourWithRelations,
@@ -14,7 +15,10 @@ export class PrismaHappyHourPromotionsRepository implements IHappyHourPromotions
     categories: true,
   } as const;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   list(): Promise<HappyHourWithRelations[]> {
     return this.prisma.happyHourPromotion.findMany({
@@ -31,10 +35,10 @@ export class PrismaHappyHourPromotionsRepository implements IHappyHourPromotions
     });
   }
 
-  create(data: CreateHappyHourPromotionData): Promise<HappyHourWithRelations> {
+  async create(data: CreateHappyHourPromotionData): Promise<HappyHourWithRelations> {
     const { productIds, categoryIds, ...fields } = data;
 
-    return this.prisma.happyHourPromotion.create({
+    const created = await this.prisma.happyHourPromotion.create({
       data: {
         ...fields,
         ...(productIds?.length
@@ -54,15 +58,21 @@ export class PrismaHappyHourPromotionsRepository implements IHappyHourPromotions
       },
       include: this.includeRelations,
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordHappyHourPromotionById(tx, created.id);
+      });
+    }
+    return created;
   }
 
-  update(
+  async update(
     id: number,
     data: UpdateHappyHourPromotionData,
   ): Promise<HappyHourWithRelations> {
     const { productIds, categoryIds, ...fields } = data;
 
-    return this.prisma.happyHourPromotion.update({
+    const updated = await this.prisma.happyHourPromotion.update({
       where: { id },
       data: {
         ...fields,
@@ -85,6 +95,12 @@ export class PrismaHappyHourPromotionsRepository implements IHappyHourPromotions
       },
       include: this.includeRelations,
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordHappyHourPromotionById(tx, updated.id);
+      });
+    }
+    return updated;
   }
 
   async delete(id: number): Promise<void> {
@@ -92,5 +108,10 @@ export class PrismaHappyHourPromotionsRepository implements IHappyHourPromotions
       where: { id },
       data: { deletedAt: new Date() },
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordHappyHourPromotionById(tx, id);
+      });
+    }
   }
 }

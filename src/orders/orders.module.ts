@@ -45,5 +45,6 @@ import { KitchensModule } from '../kitchens/kitchens.module';
       useClass: PrismaOrdersRepository,
     },
   ],
+  exports: [OrdersService],
 })
 export class OrdersModule {}

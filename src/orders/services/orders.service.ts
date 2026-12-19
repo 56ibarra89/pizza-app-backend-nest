@@ -7,6 +7,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   ORDERS_REPOSITORY,
@@ -88,6 +89,15 @@ import {
   DELIVERY_RULES_ID,
   usesDeliveryZonePricing,
 } from '../../app-config/delivery-rules.config';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
+import {
+  acquirePaymentAttemptLockIfSupported,
+  assertExternalPaymentReferencesNotDuplicated,
+  computePaymentAttemptFingerprint,
+  lookupAndValidatePaymentAttempt,
+  normalizePaymentAttemptId,
+  recordPaymentAttemptIfSupported,
+} from '../validators/payment-attempt.validator';
 
 const CHECKOUT_ATTEMPT_ID = /^ORD-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const CHECKOUT_ATTEMPT_ACTION = 'ORDER_CHECKOUT_ATTEMPT';
@@ -120,6 +130,8 @@ export class OrdersService {
     private readonly cancellationAuthorization: OrderCancellationAuthorizationService,
     private readonly kitchens: KitchensService,
     private readonly prisma: PrismaService,
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
   ) {}
 
   listTodayOrActive(
@@ -198,6 +210,32 @@ export class OrdersService {
     const attemptId =
       dto.id && CHECKOUT_ATTEMPT_ID.test(dto.id) ? dto.id : undefined;
     const attemptFingerprint = attemptId ? fingerprintCheckout(dto) : undefined;
+    const paymentAttemptId = normalizePaymentAttemptId(dto.paymentAttemptId);
+    const createPaymentFingerprint = paymentAttemptId
+      ? computePaymentAttemptFingerprint({
+          operation: 'CREATE_PAID',
+          targetOrderId: dto.id ?? 'new-order',
+          payments: dto.payments,
+          items: dto.items,
+          promotionSource: dto.promotionSource,
+          promotionCode: dto.promotionCode,
+          cuponId: dto.cuponId,
+          discountId: dto.discountId,
+          happyHourId: dto.happyHourId,
+        })
+      : undefined;
+
+    if (paymentAttemptId && createPaymentFingerprint) {
+      const priorAttempt = await lookupAndValidatePaymentAttempt(this.prisma, {
+        attemptId: paymentAttemptId,
+        expectedOperation: 'CREATE_PAID',
+        targetOrderId: dto.id ?? 'new-order',
+        requestFingerprint: createPaymentFingerprint,
+      });
+      if (priorAttempt) {
+        return this.getById(priorAttempt.resultOrderId);
+      }
+    }
     if (dto.id) {
       const existingOrder = await this.repo.findById(dto.id);
       if (existingOrder) {
@@ -355,6 +393,33 @@ export class OrdersService {
           await tx.$queryRaw`
             SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${attemptId}, 0))
           `;
+        }
+        if (paymentAttemptId && createPaymentFingerprint) {
+          await acquirePaymentAttemptLockIfSupported(tx, paymentAttemptId);
+          const priorAttemptInTx = await lookupAndValidatePaymentAttempt(
+            tx ?? this.prisma,
+            {
+              attemptId: paymentAttemptId,
+              expectedOperation: 'CREATE_PAID',
+              targetOrderId: dto.id ?? 'new-order',
+              requestFingerprint: createPaymentFingerprint,
+            },
+          );
+          if (priorAttemptInTx) {
+            const recovered = tx
+              ? await this.repo.findById(priorAttemptInTx.resultOrderId, tx)
+              : await this.repo.findById(priorAttemptInTx.resultOrderId);
+            if (recovered) return recovered;
+          }
+        }
+        if (status === OrderStatusDto.paid) {
+          await assertExternalPaymentReferencesNotDuplicated(
+            tx ?? this.prisma,
+            {
+              payments: resolvedPayments,
+              allowedOrderIds: dto.id ? [dto.id] : [],
+            },
+          );
         }
         if (dto.id) {
           const existingInTx = await this.repo.findById(dto.id, tx);
@@ -536,7 +601,21 @@ export class OrdersService {
           user ?? 'system',
           tx,
         );
-        return (await this.repo.findById(created.id, tx)) ?? created;
+        const finalizedCreated =
+          (await this.repo.findById(created.id, tx)) ?? created;
+        if (paymentAttemptId && createPaymentFingerprint) {
+          await recordPaymentAttemptIfSupported(tx ?? this.prisma, {
+            attemptId: paymentAttemptId,
+            operation: 'CREATE_PAID',
+            targetOrderId: dto.id ?? 'new-order',
+            resultOrderId: finalizedCreated.id,
+            invoiceNumber: finalizedCreated.invoice?.invoiceNumber ?? null,
+            actorUserId: user?.id ?? null,
+            requestFingerprint: createPaymentFingerprint,
+            payments: resolvedPayments,
+          });
+        }
+        return finalizedCreated;
       });
     } catch (error) {
       if (status === OrderStatusDto.paid) {
@@ -1199,6 +1278,11 @@ export class OrdersService {
                   where: { id: replacementSibling.id },
                   data: { couponConsumptionRecorded: true },
                 });
+                await this.syncOutbox?.recordOrderById(
+                  tx,
+                  replacementSibling.id,
+                  'UPSERT',
+                );
               }
             } else {
               await tx.cupon.updateMany({
@@ -1799,6 +1883,22 @@ export class OrdersService {
       return updated;
     }
 
+    const expectedUpdatedAtDate = dto.expectedUpdatedAt
+      ? new Date(dto.expectedUpdatedAt)
+      : undefined;
+    if (
+      expectedUpdatedAtDate &&
+      (Number.isNaN(expectedUpdatedAtDate.getTime()) ||
+        (existing.updatedAt &&
+          existing.updatedAt.getTime() !== expectedUpdatedAtDate.getTime()))
+    ) {
+      throw new ConflictException({
+        code: 'ORDER_VERSION_CONFLICT',
+        message:
+          'La orden fue modificada por otra terminal. Actualiza la orden e inténtalo nuevamente.',
+      });
+    }
+
     const mappedItems = await this.pricing.normalizeComboItems(rawItems);
     const nextStatus = this.deriveGlobalStatus(mappedItems, existing.orderType);
 
@@ -1893,13 +1993,18 @@ export class OrdersService {
           );
         }
         if (
-          existing.updatedAt &&
-          locked.updatedAt instanceof Date &&
-          locked.updatedAt.getTime() !== existing.updatedAt.getTime()
+          (expectedUpdatedAtDate &&
+            locked.updatedAt instanceof Date &&
+            locked.updatedAt.getTime() !== expectedUpdatedAtDate.getTime()) ||
+          (existing.updatedAt &&
+            locked.updatedAt instanceof Date &&
+            locked.updatedAt.getTime() !== existing.updatedAt.getTime())
         ) {
-          throw new ConflictException(
-            'La orden fue modificada por otra terminal. Actualiza la orden e inténtalo nuevamente.',
-          );
+          throw new ConflictException({
+            code: 'ORDER_VERSION_CONFLICT',
+            message:
+              'La orden fue modificada por otra terminal. Actualiza la orden e inténtalo nuevamente.',
+          });
         }
       }
 
@@ -1993,6 +2098,33 @@ export class OrdersService {
   ) {
     const existing = await this.getById(id);
     this.assertCanFinalizeOrder(user, existing);
+    const actingUser = typeof user === 'string' ? undefined : user;
+    const paymentAttemptId = normalizePaymentAttemptId(dto.paymentAttemptId);
+    const finalizeAttemptFingerprint = paymentAttemptId
+      ? computePaymentAttemptFingerprint({
+          operation: 'FINALIZE',
+          targetOrderId: id,
+          payments: dto.payments ?? existing.payments,
+          promotionSource: dto.promotionSource,
+          promotionCode: dto.promotionCode,
+          cuponId: dto.cuponId,
+          discountId: dto.discountId,
+          happyHourId: dto.happyHourId,
+        })
+      : undefined;
+
+    if (paymentAttemptId && finalizeAttemptFingerprint) {
+      const priorAttempt = await lookupAndValidatePaymentAttempt(this.prisma, {
+        attemptId: paymentAttemptId,
+        expectedOperation: 'FINALIZE',
+        targetOrderId: id,
+        requestFingerprint: finalizeAttemptFingerprint,
+      });
+      if (priorAttempt) {
+        return this.getById(priorAttempt.resultOrderId);
+      }
+    }
+
     if (
       dto.orderType &&
       dto.orderType !== existing.orderType &&
@@ -2050,21 +2182,75 @@ export class OrdersService {
           })
         : { customerId: existing.customerId };
 
-    const actingUser = typeof user === 'string' ? undefined : user;
     const resolvedPayments = await this.resolvePayments(
       dto.payments,
       actingUser,
     );
-    await this.finalization.finalize(
-      existing,
-      {
-        ...dto,
-        ...(customerId ? { customerId } : {}),
-        ...(resolvedPayments ? { payments: resolvedPayments } : {}),
-        ...(certificateSerials.length > 0 ? { certificateSerials } : {}),
-      },
-      user,
-    );
+    await assertExternalPaymentReferencesNotDuplicated(this.prisma, {
+      payments: resolvedPayments ?? existing.payments,
+      allowedOrderIds: [id],
+    });
+
+    const finalizePayload: FinalizeOrderDto = {
+      ...dto,
+      ...(customerId ? { customerId } : {}),
+      ...(resolvedPayments ? { payments: resolvedPayments } : {}),
+      ...(certificateSerials.length > 0 ? { certificateSerials } : {}),
+    };
+
+    if (
+      paymentAttemptId &&
+      finalizeAttemptFingerprint &&
+      typeof this.prisma?.$transaction === 'function'
+    ) {
+      let recoveredFromTx = false;
+      try {
+        await this.prisma.$transaction(async (tx) => {
+          await acquirePaymentAttemptLockIfSupported(tx, paymentAttemptId);
+          const priorInTx = await lookupAndValidatePaymentAttempt(tx, {
+            attemptId: paymentAttemptId,
+            expectedOperation: 'FINALIZE',
+            targetOrderId: id,
+            requestFingerprint: finalizeAttemptFingerprint,
+          });
+          if (priorInTx) {
+            recoveredFromTx = true;
+            return;
+          }
+          await assertExternalPaymentReferencesNotDuplicated(tx, {
+            payments: resolvedPayments ?? existing.payments,
+            allowedOrderIds: [id],
+          });
+          await this.finalization.finalize(existing, finalizePayload, user, tx);
+          const finalizedInTx = await this.repo.findById(id, tx);
+          await recordPaymentAttemptIfSupported(tx, {
+            attemptId: paymentAttemptId,
+            operation: 'FINALIZE',
+            targetOrderId: id,
+            resultOrderId: id,
+            invoiceNumber: finalizedInTx?.invoice?.invoiceNumber ?? null,
+            actorUserId: actingUser?.id ?? null,
+            requestFingerprint: finalizeAttemptFingerprint,
+            payments: resolvedPayments ?? existing.payments,
+          });
+        });
+      } catch (error) {
+        await this.finalization.persistTerminalCorrelativoStatusIfNeeded?.(
+          error,
+        );
+        throw error;
+      }
+      const finalized = await this.getById(id);
+      if (publishEvent && !recoveredFromTx) {
+        this.publishOrder(finalized, 'updated', {
+          previousDriverId: existing.driverId,
+          previousKitchenIds: collectOrderKitchenIds(existing),
+        });
+      }
+      return finalized;
+    }
+
+    await this.finalization.finalize(existing, finalizePayload, user);
     const finalized = await this.getById(id);
     if (publishEvent) {
       this.publishOrder(finalized, 'updated', {
@@ -2091,6 +2277,42 @@ export class OrdersService {
 
     const existing = await this.getById(id);
     this.assertCanFinalizeOrder(user, existing);
+    const splitAttemptId = normalizePaymentAttemptId(dto.paymentAttemptId);
+    const splitAttemptFingerprint = splitAttemptId
+      ? computePaymentAttemptFingerprint({
+          operation: 'SPLIT_CHECKOUT',
+          targetOrderId: id,
+          payments: dto.payments,
+          mode: dto.mode,
+          accountName: dto.accountName,
+          subAccountAmount: dto.subAccountAmount,
+          items: dto.items,
+          promotionSource: dto.promotionSource,
+          promotionCode: dto.promotionCode,
+          cuponId: dto.cuponId,
+          discountId: dto.discountId,
+          happyHourId: dto.happyHourId,
+        })
+      : undefined;
+
+    if (splitAttemptId && splitAttemptFingerprint) {
+      const priorAttempt = await lookupAndValidatePaymentAttempt(this.prisma, {
+        attemptId: splitAttemptId,
+        expectedOperation: 'SPLIT_CHECKOUT',
+        targetOrderId: id,
+        requestFingerprint: splitAttemptFingerprint,
+      });
+      if (priorAttempt) {
+        const [paidOrderRecovered, parentOrderRecovered] = await Promise.all([
+          this.getById(priorAttempt.resultOrderId),
+          this.getById(priorAttempt.parentOrderId ?? id),
+        ]);
+        return {
+          paidOrder: paidOrderRecovered,
+          parentOrder: parentOrderRecovered,
+        };
+      }
+    }
     if (
       dto.orderType &&
       dto.orderType !== existing.orderType &&
@@ -2553,8 +2775,35 @@ export class OrdersService {
 
     let paidOrder: OrderEntity;
     let parentOrder: OrderEntity;
+    let recoveredSplitAttempt = false;
     try {
       const txResult = await this.prisma.$transaction(async (tx) => {
+        if (splitAttemptId && splitAttemptFingerprint) {
+          await acquirePaymentAttemptLockIfSupported(tx, splitAttemptId);
+          const priorInTx = await lookupAndValidatePaymentAttempt(tx, {
+            attemptId: splitAttemptId,
+            expectedOperation: 'SPLIT_CHECKOUT',
+            targetOrderId: id,
+            requestFingerprint: splitAttemptFingerprint,
+          });
+          if (priorInTx) {
+            const [recoveredPaid, recoveredParent] = await Promise.all([
+              this.repo.findById(priorInTx.resultOrderId, tx),
+              this.repo.findById(priorInTx.parentOrderId ?? id, tx),
+            ]);
+            if (recoveredPaid && recoveredParent) {
+              recoveredSplitAttempt = true;
+              return {
+                paidOrder: recoveredPaid,
+                parentOrder: recoveredParent,
+              };
+            }
+          }
+        }
+        await assertExternalPaymentReferencesNotDuplicated(tx, {
+          payments: resolvedPayments,
+          allowedOrderIds: [],
+        });
         await this.lockUnchangedSplitParent(tx, existing);
         if (
           dto.expectedUpdatedAt &&
@@ -2683,6 +2932,19 @@ export class OrdersService {
             'No se pudo cargar la orden de la subcuenta.',
           );
         }
+        if (splitAttemptId && splitAttemptFingerprint) {
+          await recordPaymentAttemptIfSupported(tx, {
+            attemptId: splitAttemptId,
+            operation: 'SPLIT_CHECKOUT',
+            targetOrderId: existing.id,
+            resultOrderId: finalizedChild.id,
+            parentOrderId: existing.id,
+            invoiceNumber: finalizedChild.invoice?.invoiceNumber ?? null,
+            actorUserId: user?.id ?? null,
+            requestFingerprint: splitAttemptFingerprint,
+            payments: resolvedPayments,
+          });
+        }
 
         return {
           paidOrder: finalizedChild,
@@ -2696,11 +2958,13 @@ export class OrdersService {
       throw error;
     }
 
-    this.publishOrder(parentOrder, 'updated', {
-      previousDriverId: existing.driverId,
-      previousKitchenIds: collectOrderKitchenIds(existing),
-    });
-    this.publishOrder(paidOrder, 'created');
+    if (!recoveredSplitAttempt) {
+      this.publishOrder(parentOrder, 'updated', {
+        previousDriverId: existing.driverId,
+        previousKitchenIds: collectOrderKitchenIds(existing),
+      });
+      this.publishOrder(paidOrder, 'created');
+    }
     return { paidOrder, parentOrder };
   }
 

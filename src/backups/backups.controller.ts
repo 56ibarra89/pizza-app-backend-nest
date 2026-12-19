@@ -30,6 +30,7 @@ import {
   UpdateBackupConfigDto,
 } from './dto/backup-config.dto';
 import { BackupItemDto } from './dto/backup-item.dto';
+import { BackupStatusDto } from './dto/backup-status.dto';
 import {
   RestoreBackupDto,
   RestoreBackupResponseDto,
@@ -53,6 +54,17 @@ export class BackupsController {
   @ApiResponse({ status: 200, type: [BackupItemDto] })
   async list(): Promise<BackupItemDto[]> {
     return this.backupsService.listBackups();
+  }
+
+  @Get('status')
+  @Permissions('backups.read')
+  @ApiOperation({
+    summary:
+      'Consultar estado operativo del último respaldo, espacio disponible en disco y alertas activas',
+  })
+  @ApiResponse({ status: 200, type: BackupStatusDto })
+  async getStatus(): Promise<BackupStatusDto> {
+    return this.backupsService.getStatus();
   }
 
   @Post('generate')

@@ -1221,4 +1221,79 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
       });
     expect(staleRes.status).toBe(409);
   });
+
+  it('controla concurrencia por expectedUpdatedAt en PATCH /orders/:id/items sobre cuenta abierta (409 obsoleta, 200 vigente)', async () => {
+    ordersStore.set('ord-table-open-1', {
+      id: 'ord-table-open-1',
+      status: OrderStatusDto.pending,
+      total: 287.5,
+      subTotal: 250,
+      discountAmount: 0,
+      taxAmount: 37.5,
+      timestamp: new Date('2026-12-06T18:00:00.000Z'),
+      updatedAt: new Date('2026-12-06T18:05:00.000Z'),
+      orderType: OrderTypeDto.local,
+      tableId: 'T-1-M1',
+      linkedTables: ['T-1-M1'],
+      payments: [],
+      items: [
+        {
+          id: 1,
+          productId: 'prod-pizza-1',
+          name: 'Pizza Margarita',
+          size: 'Grande',
+          price: 250,
+          quantity: 1,
+          giftQuantity: 0,
+          extras: [],
+        },
+      ],
+    });
+
+    const staleItemsRes = await request(app.getHttpServer())
+      .patch('/orders/ord-table-open-1/items')
+      .set('x-test-role', 'mesero')
+      .set('x-test-permissions', 'orders.read,orders.manage')
+      .send({
+        expectedUpdatedAt: '2026-12-06T18:01:00.000Z',
+        items: [
+          {
+            id: 1,
+            productId: 'prod-pizza-1',
+            name: 'Pizza Margarita',
+            size: 'Grande',
+            price: 250,
+            quantity: 2,
+            extras: [],
+          },
+        ],
+        total: 575,
+      });
+
+    expect(staleItemsRes.status).toBe(409);
+    expect(staleItemsRes.body.code).toBe('ORDER_VERSION_CONFLICT');
+    expect(ordersStore.get('ord-table-open-1')?.items[0]?.quantity).toBe(1);
+
+    const freshItemsRes = await request(app.getHttpServer())
+      .patch('/orders/ord-table-open-1/items')
+      .set('x-test-role', 'mesero')
+      .set('x-test-permissions', 'orders.read,orders.manage')
+      .send({
+        expectedUpdatedAt: '2026-12-06T18:05:00.000Z',
+        items: [
+          {
+            id: 1,
+            productId: 'prod-pizza-1',
+            name: 'Pizza Margarita',
+            size: 'Grande',
+            price: 250,
+            quantity: 2,
+            extras: [],
+          },
+        ],
+        total: 575,
+      });
+
+    expect(freshItemsRes.status).toBe(200);
+  });
 });

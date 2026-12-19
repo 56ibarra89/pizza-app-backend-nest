@@ -7,6 +7,7 @@ import { AuthPinLoginDto } from '../dto/auth-pin-login.dto';
 import { AuthForgotPasswordDto } from '../dto/auth-forgot-password.dto';
 import { AuthResetPasswordDto } from '../dto/auth-reset-password.dto';
 import { Public } from '../../common/decorators/public.decorator';
+import { AllowInReadOnlyQueryMode } from '../../common/decorators/allow-in-read-only-query-mode.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRoleDto } from '../dto/user-role.dto';
@@ -44,6 +45,7 @@ const AUTHENTICATED_ROLES = [
 ];
 
 @ApiTags('auth')
+@AllowInReadOnlyQueryMode()
 @Controller('auth')
 export class AuthController {
   constructor(private readonly users: UsersService) {}

@@ -298,4 +298,106 @@ describe('BackupsService restore safeguards (H03)', () => {
     expect(restoreArgs).toContain('-q');
     expect(restoreOptions?.maxBuffer).toBe(64 * 1024 * 1024);
   });
+
+  it('persiste estado de respaldo, alerta ante fallos repetidos o disco bajo y protege safety-snapshot', async () => {
+    const storedConfigs = new Map<string, { data: unknown }>();
+    const configService = {
+      get: jest
+        .fn()
+        .mockReturnValue(
+          'postgresql://postgres:secret@localhost:5432/pizza_app',
+        ),
+    };
+    const appConfigService = {
+      getByIdOrDefault: jest.fn(async (key: string) => storedConfigs.get(key) ?? { data: {} }),
+      upsert: jest.fn(async (key: string, payload: { data: unknown }) => {
+        storedConfigs.set(key, payload);
+        return payload;
+      }),
+    };
+    const cloudProvider = {
+      isConfigured: jest.fn().mockReturnValue(false),
+      upload: jest.fn(),
+      delete: jest.fn(),
+      list: jest.fn().mockResolvedValue([]),
+    };
+    const systemLogs = {
+      createProcess: jest.fn().mockResolvedValue(undefined),
+    };
+    const notifications = {
+      emitSystemAlert: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const service = new BackupsService(
+      configService as never,
+      appConfigService as never,
+      cloudProvider as never,
+      systemLogs as never,
+      notifications as never,
+    );
+    Object.assign(service as unknown as { storageDir: string }, {
+      storageDir: tempDir,
+    });
+    jest.spyOn(service, 'resolveBinaryPath').mockReturnValue('pg_dump');
+
+    // Simular disco bajo (1024 MB libres < 2048 MB configurados por defecto)
+    jest.spyOn(service, 'inspectDiskSpace').mockResolvedValue({
+      availableDiskBytes: 1024 * 1024 * 1024,
+      availableDiskMb: 1024,
+      totalDiskBytes: 50 * 1024 * 1024 * 1024,
+      totalDiskMb: 51200,
+    });
+
+    execFileMock.mockImplementation(
+      (
+        _file: string,
+        _args: string[],
+        _opts: unknown,
+        cb: (err: Error | null) => void,
+      ) => {
+        cb(new Error('conexión rechazada por PostgreSQL'));
+      },
+    );
+
+    await expect(service.generateBackup('AUTOMATIC')).rejects.toThrow(
+      InternalServerErrorException,
+    );
+    // Primer fallo dispara alerta de disco bajo, pero aún no fallos repetidos (umbral=2)
+    expect(notifications.emitSystemAlert).toHaveBeenCalledTimes(1);
+    expect(notifications.emitSystemAlert).toHaveBeenCalledWith(
+      expect.stringMatching(/Espacio bajo/i),
+      expect.stringMatching(/1024 MB/i),
+    );
+
+    await expect(service.generateBackup('AUTOMATIC')).rejects.toThrow(
+      InternalServerErrorException,
+    );
+    // Segundo fallo consecutivo dispara alerta de fallos repetidos (y respeta cooldown de disco bajo)
+    expect(notifications.emitSystemAlert).toHaveBeenCalledTimes(2);
+    expect(notifications.emitSystemAlert).toHaveBeenLastCalledWith(
+      expect.stringMatching(/Fallos repetidos/i),
+      expect.stringMatching(/2 veces consecutivas/i),
+    );
+
+    const failedStatus = await service.getStatus();
+    expect(failedStatus.consecutiveFailures).toBe(2);
+    expect(failedStatus.repeatedFailureAlert).toBe(true);
+    expect(failedStatus.lowDiskAlert).toBe(true);
+    expect(failedStatus.singleDiskRisk).toBe(true);
+    expect(failedStatus.lastResult).toBe('FAILED');
+
+    // Verificar que cleanExpiredBackups protege safety-snapshot y depura backup-auto vencido
+    const oldSafety = path.join(tempDir, 'safety-snapshot_old.sql');
+    const oldAuto = path.join(tempDir, 'backup-auto_old.sql');
+    fs.writeFileSync(oldSafety, '-- safety');
+    fs.writeFileSync(oldAuto, '-- auto');
+    const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(oldSafety, fortyDaysAgo, fortyDaysAgo);
+    fs.utimesSync(oldAuto, fortyDaysAgo, fortyDaysAgo);
+
+    const deletedCount = await service.cleanExpiredBackups();
+    expect(deletedCount).toBe(1);
+    expect(fs.existsSync(oldSafety)).toBe(true);
+    expect(fs.existsSync(oldAuto)).toBe(false);
+  });
 });

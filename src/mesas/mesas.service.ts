@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   OnModuleInit,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -12,6 +13,8 @@ import { AppConfigService } from '../app-config/services/app-config.service';
 import { UpdateFloorDto } from './dto/update-floor.dto';
 import { ReserveMesaDto } from './dto/reserve-mesa.dto';
 import { SystemLogsService } from '../system-logs/services/system-logs.service';
+import { SyncOutboxWriterService } from '../sync/services/sync-outbox-writer.service';
+import { WriteAuthorityService } from '../sync/services/write-authority.service';
 
 const FLOORS_CONFIG_KEY = 'floors_config';
 
@@ -34,9 +37,17 @@ export class MesasService implements OnModuleInit {
     private prisma: PrismaService,
     private appConfigService: AppConfigService,
     private readonly systemLogs: SystemLogsService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+    @Optional() private readonly writeAuthority?: WriteAuthorityService,
   ) {}
 
   async onModuleInit() {
+    if (
+      this.writeAuthority &&
+      !this.writeAuthority.canExecuteAutomatedMutations()
+    ) {
+      return;
+    }
     const tableCount = await this.prisma.mesa.count();
     if (tableCount === 0) {
       await this.updateFloorsConfig(DEFAULT_FLOORS);
@@ -201,8 +212,21 @@ export class MesasService implements OnModuleInit {
             data: floors as unknown as Prisma.InputJsonValue,
           },
         });
+        await this.syncOutbox?.recordAppConfigById(tx, FLOORS_CONFIG_KEY);
       } else {
         await this.appConfigService.upsert(FLOORS_CONFIG_KEY, { data: floors });
+      }
+
+      for (const deletedId of tableIdsToDelete) {
+        await this.syncOutbox?.recordMesaDeletion(tx, deletedId);
+      }
+      const touchedIds = [
+        ...tableIdsToDeactivate,
+        ...tableIdsToReactivate,
+        ...tablesToCreate.map((t) => t.id!),
+      ];
+      for (const mesaId of touchedIds) {
+        await this.syncOutbox?.recordMesaById(tx, mesaId);
       }
 
       return floors;
@@ -259,6 +283,20 @@ export class MesasService implements OnModuleInit {
       await this.assertNoActiveOrdersOnMesa(id);
     }
 
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      return this.prisma.$transaction(async (tx) => {
+        const updated = await tx.mesa.update({
+          where: { id },
+          data:
+            estado === 'DISPONIBLE' || estado === 'OCUPADO'
+              ? { estado, ...MesasService.EMPTY_RESERVATION_DATA }
+              : { estado },
+        });
+        await this.syncOutbox?.recordMesaById(tx, updated.id);
+        return updated;
+      });
+    }
+
     return this.prisma.mesa.update({
       where: { id },
       data:
@@ -304,6 +342,11 @@ export class MesasService implements OnModuleInit {
     if (!updated || updated.isActive === false) {
       throw new BadRequestException(`La mesa ${id} no existe.`);
     }
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordMesaById(tx, updated.id);
+      });
+    }
     return updated;
   }
 
@@ -314,6 +357,20 @@ export class MesasService implements OnModuleInit {
     }
     if (mesa.estado !== 'RESERVADO') {
       await this.assertNoActiveOrdersOnMesa(id);
+    }
+
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      return this.prisma.$transaction(async (tx) => {
+        const released = await tx.mesa.update({
+          where: { id },
+          data: {
+            estado: 'DISPONIBLE',
+            ...MesasService.EMPTY_RESERVATION_DATA,
+          },
+        });
+        await this.syncOutbox?.recordMesaById(tx, released.id);
+        return released;
+      });
     }
 
     return this.prisma.mesa.update({
@@ -327,6 +384,12 @@ export class MesasService implements OnModuleInit {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async handleExpiredReservations() {
+    if (
+      this.writeAuthority &&
+      !this.writeAuthority.canExecuteAutomatedMutations()
+    ) {
+      return;
+    }
     const now = new Date();
 
     // Find reservations where the expiration time has passed and they are still reserved
@@ -359,6 +422,11 @@ export class MesasService implements OnModuleInit {
           });
           if (updated.count > 0) {
             releasedReservations.push(mesa);
+            if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+              await this.prisma.$transaction(async (tx) => {
+                await this.syncOutbox?.recordMesaById(tx, mesa.id);
+              });
+            }
             this.logger.log(
               `Reserva caducada para mesa ${mesa.number} de planta ${mesa.floor}. Liberando mesa automáticamente.`,
             );

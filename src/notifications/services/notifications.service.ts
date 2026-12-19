@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Subject } from 'rxjs';
@@ -10,6 +10,7 @@ import {
   normalizeServiceSlaConfig,
 } from '../../common/service-sla.config';
 import { SystemLogsService } from '../../system-logs/services/system-logs.service';
+import { WriteAuthorityService } from '../../sync/services/write-authority.service';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import {
   SECURITY_SOCKETS_REVALIDATE_EVENT,
@@ -64,10 +65,17 @@ export class NotificationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly systemLogs: SystemLogsService,
+    @Optional() private readonly writeAuthority?: WriteAuthorityService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
   async checkOverdueDeliveries() {
+    if (
+      this.writeAuthority &&
+      !this.writeAuthority.canExecuteAutomatedMutations()
+    ) {
+      return;
+    }
     if (this.checkingDeliverySlas) return;
     this.checkingDeliverySlas = true;
     try {
@@ -308,6 +316,25 @@ export class NotificationsService {
         message,
       })),
     });
+  }
+
+  async emitSystemAlert(
+    title: string,
+    message: string,
+    roles: readonly UserRole[] = [UserRole.ADMIN],
+  ): Promise<void> {
+    if (!roles.length) return;
+    const created = await this.prisma.notification.createManyAndReturn({
+      data: roles.map((role) => ({
+        role,
+        title,
+        message,
+        orderId: null,
+      })),
+    });
+    for (const notification of created) {
+      this.notificationStream.next(notification);
+    }
   }
 
   async getRecentForRole(role: UserRole, username?: string) {
