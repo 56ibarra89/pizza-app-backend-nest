@@ -11,15 +11,24 @@ import { PrismaService } from '../prisma/prisma.service';
 import type { Prisma, WeekDay } from '@prisma/client';
 import { getBusinessDateParts } from '../common/time/business-time.util';
 import { SECURITY_SOCKETS_REVALIDATE_EVENT } from '../common';
+import { SyncOutboxWriterService } from '../sync/services/sync-outbox-writer.service';
 
 @Injectable()
 export class KitchensService {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
   ) {}
 
   async create(createKitchenDto: CreateKitchenDto) {
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      return this.prisma.$transaction(async (tx) => {
+        const created = await tx.kitchen.create({ data: createKitchenDto });
+        await this.syncOutbox?.recordKitchenById(tx, created.id);
+        return created;
+      });
+    }
     return this.prisma.kitchen.create({
       data: createKitchenDto,
     });
@@ -43,10 +52,19 @@ export class KitchensService {
 
   async update(id: string, updateKitchenDto: UpdateKitchenDto) {
     await this.findOne(id); // Check existence
-    const updated = await this.prisma.kitchen.update({
-      where: { id },
-      data: updateKitchenDto,
-    });
+    const updated = this.syncOutbox?.isTransactionalOutboxActive(this.prisma)
+      ? await this.prisma.$transaction(async (tx) => {
+          const row = await tx.kitchen.update({
+            where: { id },
+            data: updateKitchenDto,
+          });
+          await this.syncOutbox?.recordKitchenById(tx, row.id);
+          return row;
+        })
+      : await this.prisma.kitchen.update({
+          where: { id },
+          data: updateKitchenDto,
+        });
     this.eventEmitter?.emit(SECURITY_SOCKETS_REVALIDATE_EVENT, {
       kitchenId: id,
     });
@@ -55,6 +73,13 @@ export class KitchensService {
 
   async remove(id: string) {
     await this.findOne(id);
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      return this.prisma.$transaction(async (tx) => {
+        const removed = await tx.kitchen.delete({ where: { id } });
+        await this.syncOutbox?.recordKitchenDeletion(tx, id);
+        return removed;
+      });
+    }
     return this.prisma.kitchen.delete({
       where: { id },
     });

@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { MailerModule } from '@nestjs-modules/mailer';
 import { AppController } from './app.controller';
@@ -18,6 +18,8 @@ import { CorrelativosModule } from './correlativos/correlativos.module';
 import { ShiftsModule } from './shifts/shifts.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
+import { ReadOnlyQueryModeGuard } from './common/guards/read-only-query-mode.guard';
+import { WriteAuthorityDrainInterceptor } from './common/interceptors/write-authority-drain.interceptor';
 import { MesasModule } from './mesas/mesas.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { NotificationsModule } from './notifications/notifications.module';
@@ -29,6 +31,8 @@ import { BackupsModule } from './backups/backups.module';
 import { SecurityModule } from './common/security/security.module';
 import { AccessControlModule } from './access-control/access-control.module';
 import { ReportsModule } from './reports/reports.module';
+import { SyncModule } from './sync/sync.module';
+import { OwnerPortalModule } from './owner-portal/owner-portal.module';
 
 @Module({
   imports: [
@@ -67,6 +71,7 @@ import { ReportsModule } from './reports/reports.module';
       },
     }),
     PrismaModule,
+    SyncModule,
     ProductsModule,
     CustomersModule,
     UsersModule,
@@ -85,6 +90,7 @@ import { ReportsModule } from './reports/reports.module';
     DevicesModule,
     BackupsModule,
     ReportsModule,
+    OwnerPortalModule,
   ],
   controllers: [AppController],
   providers: [
@@ -100,6 +106,14 @@ import { ReportsModule } from './reports/reports.module';
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: ReadOnlyQueryModeGuard,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: WriteAuthorityDrainInterceptor,
     },
   ],
 })

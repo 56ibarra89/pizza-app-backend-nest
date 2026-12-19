@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CertificadoStatus,
@@ -30,6 +32,8 @@ import {
   isBusinessDateExpired,
 } from '../../common/time/business-time.util';
 import { acquireCorrelativoLock } from '../../common/database/correlativo-lock.util';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
+import { WriteAuthorityService } from '../../sync/services/write-authority.service';
 import {
   formatInvoiceNumber,
   getInvoiceMonthlyPrefix,
@@ -94,6 +98,13 @@ function readDgiConfig(value: Prisma.JsonValue | null): DgiConfig {
 
 @Injectable()
 export class InvoiceIssuingService {
+  constructor(
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
+    @Optional()
+    private readonly writeAuthority?: WriteAuthorityService,
+  ) {}
+
   async issue(
     tx: Prisma.TransactionClient,
     {
@@ -263,6 +274,7 @@ export class InvoiceIssuingService {
             cuponId !== null && !shouldSkipCouponConsumption,
         },
       });
+      await this.syncOutbox?.recordOrderById(tx, orderId, 'FINALIZE');
       return;
     }
 
@@ -279,20 +291,55 @@ export class InvoiceIssuingService {
     );
 
     const shiftId = await this.requireActiveShiftId(tx);
+    this.writeAuthority?.assertEntitiesNotMarkedUncertain({ shiftId });
 
     await acquireCorrelativoLock(tx, DocumentType.FACTURA);
-    const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "Correlativo"
-      WHERE "documentType" = 'FACTURA' AND "status" = 'ACTIVO'
-      ORDER BY "createdAt" DESC, id DESC
-      LIMIT 1
-      FOR UPDATE
-    `;
+    const isContingency =
+      this.writeAuthority?.getOperationalMode() === 'contingency';
+    let correlativoId: string | undefined;
 
-    let correlativoId = lockedRows[0]?.id;
-    if (!correlativoId) {
-      const created = await this.createDefaultCorrelativo(tx, now);
-      correlativoId = created.id;
+    if (isContingency) {
+      const snapshot = this.writeAuthority?.getSnapshot();
+      if (
+        !snapshot?.allowedOperations.invoicing ||
+        !snapshot.contingencyCorrelativoId
+      ) {
+        throw new ForbiddenException({
+          statusCode: 403,
+          code: 'CONTINGENCY_INVOICING_BLOCKED',
+          message:
+            'La emisión de facturas está bloqueada en contingencia mientras no exista una serie/rango validado sin solapamiento.',
+        });
+      }
+      const lockedContingency = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Correlativo"
+        WHERE id = ${snapshot.contingencyCorrelativoId}
+          AND "documentType" = 'FACTURA'
+          AND "status" = 'ACTIVO'
+        FOR UPDATE
+      `;
+      correlativoId = lockedContingency[0]?.id;
+      if (!correlativoId) {
+        throw new ConflictException({
+          statusCode: 409,
+          code: 'CONTINGENCY_CORRELATIVO_UNAVAILABLE',
+          message:
+            'El correlativo autorizado para contingencia ya no está ACTIVO o agotó sus folios.',
+        });
+      }
+    } else {
+      const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "Correlativo"
+        WHERE "documentType" = 'FACTURA' AND "status" = 'ACTIVO'
+        ORDER BY "createdAt" DESC, id DESC
+        LIMIT 1
+        FOR UPDATE
+      `;
+      correlativoId = lockedRows[0]?.id;
+      if (!correlativoId) {
+        const created = await this.createDefaultCorrelativo(tx, now);
+        correlativoId = created.id;
+      }
     }
 
     let correlativo = await tx.correlativo.findUnique({
@@ -306,11 +353,13 @@ export class InvoiceIssuingService {
       correlativo.expirationDate instanceof Date &&
       isBusinessDateExpired(correlativo.expirationDate, now)
     ) {
+      const expiredCorrelativoId = correlativo.id;
       await tx.correlativo.update({
-        where: { id: correlativo.id },
+        where: { id: expiredCorrelativoId },
         data: { status: CorrelativoStatus.VENCIDO },
       });
-      if (/^AUTO-/i.test(correlativo.resolutionNumber ?? '')) {
+      await this.syncOutbox?.recordCorrelativoById(tx, expiredCorrelativoId, now);
+      if (!isContingency && /^AUTO-/i.test(correlativo.resolutionNumber ?? '')) {
         correlativo = await this.createDefaultCorrelativo(tx, now);
       } else {
         throw new BadRequestException('El correlativo está VENCIDO');
@@ -418,6 +467,8 @@ export class InvoiceIssuingService {
         invoiceIssuedAt: now,
       },
     });
+    await this.syncOutbox?.recordCorrelativoById(tx, correlativo.id, now);
+    await this.syncOutbox?.recordOrderById(tx, orderId, 'FINALIZE');
 
     const executedByUserId = actorUserId ?? cashierId ?? order.cashierId;
     const executedByUsername =
@@ -539,6 +590,7 @@ export class InvoiceIssuingService {
       where: { id: cuponId },
       data: { currentUses: { increment: 1 } },
     });
+    await this.syncOutbox?.recordCouponById(tx, cuponId);
   }
 
   private async consumeCertificates(
@@ -693,6 +745,7 @@ export class InvoiceIssuingService {
           redeemedOrderId: orderId,
         },
       });
+      await this.syncOutbox?.recordCertificateById(tx, certificate.id);
     }
   }
 

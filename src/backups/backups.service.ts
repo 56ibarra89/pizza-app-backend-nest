@@ -7,6 +7,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -22,11 +23,19 @@ import {
   UpdateBackupConfigDto,
 } from './dto/backup-config.dto';
 import { BackupItemDto, BackupType } from './dto/backup-item.dto';
+import {
+  BackupExecutionResult,
+  BackupStatusDto,
+} from './dto/backup-status.dto';
 import { RestoreBackupResponseDto } from './dto/restore-backup.dto';
 import {
   CLOUD_BACKUP_PROVIDER,
   type ICloudBackupProvider,
 } from './interfaces/cloud-backup-provider.interface';
+import {
+  BACKUP_ALERT_NOTIFIER,
+  type IBackupAlertNotifier,
+} from './interfaces/backup-alert-notifier.interface';
 import { SystemLogsService } from '../system-logs/services/system-logs.service';
 import {
   isSqlBackupFilename,
@@ -37,6 +46,29 @@ import { getBusinessDateParts } from '../common/time/business-time.util';
 
 const execFileAsync = promisify(execFile);
 const CONFIG_KEY = 'backup_config';
+const STATUS_CONFIG_KEY = 'backup_runtime_status';
+const ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+const CRITICAL_MIN_FREE_BYTES = 32 * 1024 * 1024;
+
+interface DiskSpaceSnapshot {
+  availableDiskBytes: number | null;
+  availableDiskMb: number | null;
+  totalDiskBytes: number | null;
+  totalDiskMb: number | null;
+}
+
+interface StoredBackupRuntimeStatus extends DiskSpaceSnapshot {
+  consecutiveFailures: number;
+  lastAttemptAt: string | null;
+  lastResult: BackupExecutionResult | null;
+  lastBackupFilename: string | null;
+  lastBackupType: BackupType | null;
+  lastSizeBytes: number | null;
+  lastSizeMb: number | null;
+  lastError: string | null;
+  lastLowDiskAlertAt?: string | null;
+  lastFailureAlertAt?: string | null;
+}
 
 @Injectable()
 export class BackupsService implements OnModuleInit {
@@ -57,6 +89,7 @@ export class BackupsService implements OnModuleInit {
     process.env.BACKUP_STORAGE_DIR?.trim() ||
     path.join(process.cwd(), 'storage', 'backups');
   private lastCronExecutionKey: string | null = null;
+  private lastDiskMonitorHourKey: string | null = null;
   private isRestoreInProgress = false;
   private backupGenerationQueue: Promise<void> = Promise.resolve();
 
@@ -66,6 +99,9 @@ export class BackupsService implements OnModuleInit {
     @Inject(CLOUD_BACKUP_PROVIDER)
     private readonly cloudProvider: ICloudBackupProvider,
     private readonly systemLogs: SystemLogsService,
+    @Optional()
+    @Inject(BACKUP_ALERT_NOTIFIER)
+    private readonly notifications?: IBackupAlertNotifier,
   ) {}
 
   onModuleInit() {
@@ -172,12 +208,76 @@ export class BackupsService implements OnModuleInit {
     }
   }
 
+  private getDefaultMinFreeDiskMb(): number {
+    const parsed = Number.parseInt(
+      process.env.BACKUP_MIN_FREE_DISK_MB || '2048',
+      10,
+    );
+    return Number.isInteger(parsed) && parsed >= 128 ? parsed : 2048;
+  }
+
+  private getDefaultFailureAlertThreshold(): number {
+    const parsed = Number.parseInt(
+      process.env.BACKUP_FAILURE_ALERT_THRESHOLD || '2',
+      10,
+    );
+    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 20 ? parsed : 2;
+  }
+
+  async inspectDiskSpace(): Promise<DiskSpaceSnapshot> {
+    this.ensureStorageDir();
+    const statfsFn = (
+      fs.promises as unknown as {
+        statfs?: (target: string) => Promise<{
+          bavail: number | bigint;
+          blocks: number | bigint;
+          bsize: number | bigint;
+        }>;
+      }
+    )?.statfs;
+    if (typeof statfsFn !== 'function') {
+      return {
+        availableDiskBytes: null,
+        availableDiskMb: null,
+        totalDiskBytes: null,
+        totalDiskMb: null,
+      };
+    }
+
+    try {
+      const stats = await statfsFn(this.storageDir);
+      const bsize = Number(stats.bsize);
+      const availableDiskBytes = Math.max(0, Number(stats.bavail) * bsize);
+      const totalDiskBytes = Math.max(0, Number(stats.blocks) * bsize);
+      return {
+        availableDiskBytes,
+        availableDiskMb: parseFloat(
+          (availableDiskBytes / (1024 * 1024)).toFixed(2),
+        ),
+        totalDiskBytes,
+        totalDiskMb: parseFloat((totalDiskBytes / (1024 * 1024)).toFixed(2)),
+      };
+    } catch (err) {
+      this.logger.warn(
+        `No se pudo consultar espacio disponible en ${this.storageDir}: ${err}`,
+      );
+      return {
+        availableDiskBytes: null,
+        availableDiskMb: null,
+        totalDiskBytes: null,
+        totalDiskMb: null,
+      };
+    }
+  }
+
   /**
    * Obtiene la configuración actual de respaldos desde AppConfig.
    */
   async getConfig(): Promise<BackupConfigDto> {
     const stored = await this.appConfigService.getByIdOrDefault(CONFIG_KEY);
     const data = (stored?.data as Partial<BackupConfigDto>) || {};
+    const defaultMinFreeMb = this.getDefaultMinFreeDiskMb();
+    const defaultFailureThreshold = this.getDefaultFailureAlertThreshold();
 
     return {
       enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
@@ -189,6 +289,15 @@ export class BackupsService implements OnModuleInit {
           : true,
       retentionDays:
         typeof data.retentionDays === 'number' ? data.retentionDays : 30,
+      minFreeDiskMb:
+        typeof data.minFreeDiskMb === 'number' && data.minFreeDiskMb >= 128
+          ? data.minFreeDiskMb
+          : defaultMinFreeMb,
+      failureAlertThreshold:
+        typeof data.failureAlertThreshold === 'number' &&
+        data.failureAlertThreshold >= 1
+          ? data.failureAlertThreshold
+          : defaultFailureThreshold,
     };
   }
 
@@ -209,11 +318,230 @@ export class BackupsService implements OnModuleInit {
         dto.retentionDays !== undefined
           ? dto.retentionDays
           : current.retentionDays,
+      minFreeDiskMb:
+        dto.minFreeDiskMb !== undefined
+          ? dto.minFreeDiskMb
+          : current.minFreeDiskMb,
+      failureAlertThreshold:
+        dto.failureAlertThreshold !== undefined
+          ? dto.failureAlertThreshold
+          : current.failureAlertThreshold,
     };
 
     await this.appConfigService.upsert(CONFIG_KEY, { data: updated });
     this.logger.log('Configuración de respaldos actualizada correctamente');
     return updated;
+  }
+
+  async getStatus(): Promise<BackupStatusDto> {
+    const [config, stored, liveDisk] = await Promise.all([
+      this.getConfig(),
+      this.appConfigService.getByIdOrDefault(STATUS_CONFIG_KEY),
+      this.inspectDiskSpace(),
+    ]);
+    const data = (stored?.data as Partial<StoredBackupRuntimeStatus>) || {};
+    const externalDestinationConfigured =
+      typeof this.cloudProvider?.isConfigured === 'function'
+        ? this.cloudProvider.isConfigured()
+        : false;
+
+    const availableDiskBytes =
+      liveDisk.availableDiskBytes ?? data.availableDiskBytes ?? null;
+    const availableDiskMb =
+      liveDisk.availableDiskMb ?? data.availableDiskMb ?? null;
+    const totalDiskBytes =
+      liveDisk.totalDiskBytes ?? data.totalDiskBytes ?? null;
+    const totalDiskMb = liveDisk.totalDiskMb ?? data.totalDiskMb ?? null;
+    const consecutiveFailures =
+      typeof data.consecutiveFailures === 'number'
+        ? data.consecutiveFailures
+        : 0;
+
+    return {
+      externalDestinationConfigured,
+      singleDiskRisk: !externalDestinationConfigured,
+      availableDiskBytes,
+      availableDiskMb,
+      totalDiskBytes,
+      totalDiskMb,
+      minFreeDiskMb: config.minFreeDiskMb,
+      lowDiskAlert:
+        availableDiskMb !== null && availableDiskMb < config.minFreeDiskMb,
+      failureAlertThreshold: config.failureAlertThreshold,
+      consecutiveFailures,
+      repeatedFailureAlert:
+        consecutiveFailures >= config.failureAlertThreshold,
+      lastAttemptAt: data.lastAttemptAt ?? null,
+      lastResult: data.lastResult ?? null,
+      lastBackupFilename: data.lastBackupFilename ?? null,
+      lastBackupType: data.lastBackupType ?? null,
+      lastSizeBytes:
+        typeof data.lastSizeBytes === 'number' ? data.lastSizeBytes : null,
+      lastSizeMb: typeof data.lastSizeMb === 'number' ? data.lastSizeMb : null,
+      lastError: data.lastError ?? null,
+    };
+  }
+
+  private isCooldownElapsed(lastIso?: string | null, nowMs = Date.now()): boolean {
+    if (!lastIso) return true;
+    const parsed = Date.parse(lastIso);
+    if (!Number.isFinite(parsed)) return true;
+    return nowMs - parsed >= ALERT_COOLDOWN_MS;
+  }
+
+  private async evaluateAndEmitDiskAlert(
+    disk: DiskSpaceSnapshot,
+    minFreeDiskMb: number,
+    previousAlertAt?: string | null,
+    now = new Date(),
+  ): Promise<string | null> {
+    if (disk.availableDiskMb === null || disk.availableDiskMb >= minFreeDiskMb) {
+      return previousAlertAt ?? null;
+    }
+    if (!this.isCooldownElapsed(previousAlertAt, now.getTime())) {
+      return previousAlertAt ?? null;
+    }
+
+    const alertIso = now.toISOString();
+    const message = `El directorio de respaldos tiene ${disk.availableDiskMb} MB disponibles (umbral mínimo configurado: ${minFreeDiskMb} MB). Libera espacio o conecta un segundo disco independiente.`;
+    this.logger.warn(message);
+
+    try {
+      await this.systemLogs.createProcess({
+        process: 'BACKUP_DISK_MONITOR',
+        action: 'BACKUPS_LOW_DISK_ALERT',
+        module: 'backups',
+        operation: 'ALERT',
+        entity: 'backup-storage',
+        after: {
+          availableDiskMb: disk.availableDiskMb,
+          minFreeDiskMb,
+        },
+      });
+    } catch (logErr) {
+      this.logger.warn(`No se pudo registrar log de disco bajo: ${logErr}`);
+    }
+
+    try {
+      await this.notifications?.emitSystemAlert(
+        'Espacio bajo en servidor de respaldos',
+        message,
+      );
+    } catch (notifErr) {
+      this.logger.warn(
+        `No se pudo emitir notificación de disco bajo: ${notifErr}`,
+      );
+    }
+
+    return alertIso;
+  }
+
+  private async recordBackupOutcome(params: {
+    result: BackupExecutionResult;
+    timestamp: Date;
+    type: BackupType;
+    filename?: string;
+    sizeBytes?: number;
+    sizeMb?: number;
+    error?: string;
+    disk: DiskSpaceSnapshot;
+  }): Promise<void> {
+    try {
+      const [config, stored] = await Promise.all([
+        this.getConfig(),
+        this.appConfigService.getByIdOrDefault(STATUS_CONFIG_KEY),
+      ]);
+      const prev = (stored?.data as Partial<StoredBackupRuntimeStatus>) || {};
+      const consecutiveFailures =
+        params.result === 'SUCCESS'
+          ? 0
+          : (typeof prev.consecutiveFailures === 'number'
+              ? prev.consecutiveFailures
+              : 0) + 1;
+
+      const lastLowDiskAlertAt = await this.evaluateAndEmitDiskAlert(
+        params.disk,
+        config.minFreeDiskMb,
+        prev.lastLowDiskAlertAt,
+        params.timestamp,
+      );
+
+      let lastFailureAlertAt = prev.lastFailureAlertAt ?? null;
+      if (
+        params.result === 'FAILED' &&
+        consecutiveFailures >= config.failureAlertThreshold &&
+        this.isCooldownElapsed(lastFailureAlertAt, params.timestamp.getTime())
+      ) {
+        lastFailureAlertAt = params.timestamp.toISOString();
+        const alertMsg = `El respaldo de PostgreSQL ha fallado ${consecutiveFailures} veces consecutivas (último tipo: ${params.type}). Motivo: ${params.error ?? 'Error desconocido'}.`;
+        this.logger.error(alertMsg);
+
+        try {
+          await this.systemLogs.createProcess({
+            process: 'BACKUP_ALERT_MONITOR',
+            action: 'BACKUPS_REPEATED_FAILURE_ALERT',
+            module: 'backups',
+            operation: 'ALERT',
+            entity: 'backup',
+            after: {
+              consecutiveFailures,
+              failureAlertThreshold: config.failureAlertThreshold,
+              lastError: params.error,
+              availableDiskMb: params.disk.availableDiskMb,
+            },
+          });
+        } catch (logErr) {
+          this.logger.warn(
+            `No se pudo registrar alerta de fallos repetidos: ${logErr}`,
+          );
+        }
+
+        try {
+          await this.notifications?.emitSystemAlert(
+            'Fallos repetidos en respaldos locales',
+            alertMsg,
+          );
+        } catch (notifErr) {
+          this.logger.warn(
+            `No se pudo emitir notificación de fallos repetidos: ${notifErr}`,
+          );
+        }
+      }
+
+      const nextStatus: StoredBackupRuntimeStatus = {
+        consecutiveFailures,
+        lastAttemptAt: params.timestamp.toISOString(),
+        lastResult: params.result,
+        lastBackupFilename:
+          params.filename ?? prev.lastBackupFilename ?? null,
+        lastBackupType: params.type,
+        lastSizeBytes:
+          params.sizeBytes !== undefined
+            ? params.sizeBytes
+            : (prev.lastSizeBytes ?? null),
+        lastSizeMb:
+          params.sizeMb !== undefined
+            ? params.sizeMb
+            : (prev.lastSizeMb ?? null),
+        lastError: params.result === 'SUCCESS' ? null : (params.error ?? null),
+        availableDiskBytes: params.disk.availableDiskBytes,
+        availableDiskMb: params.disk.availableDiskMb,
+        totalDiskBytes: params.disk.totalDiskBytes,
+        totalDiskMb: params.disk.totalDiskMb,
+        lastLowDiskAlertAt,
+        lastFailureAlertAt,
+      };
+
+      if (typeof this.appConfigService?.upsert === 'function') {
+        await this.appConfigService.upsert(STATUS_CONFIG_KEY, {
+          data: nextStatus,
+        });
+      }
+    } catch (statusErr) {
+      this.logger.warn(
+        `No se pudo persistir el estado operativo del respaldo: ${statusErr}`,
+      );
+    }
   }
 
   /**
@@ -279,6 +607,16 @@ export class BackupsService implements OnModuleInit {
     ];
 
     try {
+      const preDisk = await this.inspectDiskSpace();
+      if (
+        preDisk.availableDiskBytes !== null &&
+        preDisk.availableDiskBytes < CRITICAL_MIN_FREE_BYTES
+      ) {
+        throw new Error(
+          `Espacio libre crítico insuficiente (${preDisk.availableDiskMb} MB disponibles; se requieren al menos 32 MB libres para escribir el volcado).`,
+        );
+      }
+
       this.logger.log(`Generando respaldo [${type}]: ${filename}...`);
       await execFileAsync(pgDumpPath, args, {
         env: {
@@ -322,8 +660,19 @@ export class BackupsService implements OnModuleInit {
       }
 
       // Aplicar política de retención para depurar copias viejas
-      this.cleanExpiredBackups().catch((err) => {
+      await this.cleanExpiredBackups().catch((err) => {
         this.logger.error(`Error al aplicar política de retención: ${err}`);
+      });
+
+      const postDisk = await this.inspectDiskSpace();
+      await this.recordBackupOutcome({
+        result: 'SUCCESS',
+        timestamp: now,
+        type,
+        filename,
+        sizeBytes,
+        sizeMb,
+        disk: postDisk,
       });
 
       return {
@@ -335,7 +684,8 @@ export class BackupsService implements OnModuleInit {
         location: externalSynced ? 'SYNCED' : 'LOCAL',
       };
     } catch (err: any) {
-      this.logger.error(`Fallo al ejecutar pg_dump: ${err?.message || err}`);
+      const errorMessage = err?.message || 'Error en pg_dump';
+      this.logger.error(`Fallo al ejecutar pg_dump: ${errorMessage}`);
       if (fs.existsSync(destinationPath)) {
         try {
           fs.unlinkSync(destinationPath);
@@ -343,8 +693,32 @@ export class BackupsService implements OnModuleInit {
           // ignore
         }
       }
+      const failDisk = await this.inspectDiskSpace();
+      await this.recordBackupOutcome({
+        result: 'FAILED',
+        timestamp: now,
+        type,
+        error: String(errorMessage),
+        disk: failDisk,
+      });
+      await this.systemLogs
+        .createProcess({
+          process: 'BACKUP_ENGINE',
+          action: 'BACKUPS_GENERATE_FAILED',
+          module: 'backups',
+          operation: 'GENERATE',
+          entity: 'backup',
+          entityId: filename,
+          metadata: {
+            type,
+            error: String(errorMessage),
+            availableDiskMb: failDisk.availableDiskMb,
+          },
+        })
+        .catch(() => undefined);
+
       throw new InternalServerErrorException(
-        `Error al generar el respaldo de la base de datos: ${err?.message || 'Error en pg_dump'}`,
+        `Error al generar el respaldo de la base de datos: ${errorMessage}`,
       );
     }
   }
@@ -355,6 +729,19 @@ export class BackupsService implements OnModuleInit {
   async listBackups(): Promise<BackupItemDto[]> {
     this.ensureStorageDir();
     const files = fs.readdirSync(this.storageDir);
+    let externalSyncedNames = new Set<string>();
+    try {
+      if (
+        typeof this.cloudProvider?.isConfigured === 'function' &&
+        this.cloudProvider.isConfigured() &&
+        typeof this.cloudProvider.list === 'function'
+      ) {
+        const externalItems = await this.cloudProvider.list();
+        externalSyncedNames = new Set(externalItems.map((i) => i.filename));
+      }
+    } catch {
+      // Si el segundo destino no responde temporalmente, seguimos listando los archivos locales
+    }
 
     const backupList: BackupItemDto[] = [];
 
@@ -380,7 +767,7 @@ export class BackupsService implements OnModuleInit {
           sizeMb,
           createdAt: stat.mtime,
           type,
-          location: 'LOCAL',
+          location: externalSyncedNames.has(filename) ? 'SYNCED' : 'LOCAL',
         });
       } catch (err) {
         this.logger.warn(`No se pudo leer metadatos de ${filename}: ${err}`);
@@ -687,7 +1074,7 @@ export class BackupsService implements OnModuleInit {
     const files = fs.readdirSync(this.storageDir);
 
     for (const file of files) {
-      if (!file.endsWith('.sql')) continue;
+      if (!file.endsWith('.sql') || file.startsWith('safety-snapshot')) continue;
       const fullPath = path.join(this.storageDir, file);
       try {
         const stat = fs.statSync(fullPath);
@@ -711,14 +1098,71 @@ export class BackupsService implements OnModuleInit {
    */
   @Cron(CronExpression.EVERY_MINUTE)
   async handleScheduledCron() {
+    const syncRole = (
+      this.configService.get<string>('SYNC_ROLE') ||
+      process.env.SYNC_ROLE ||
+      'sender'
+    )
+      .trim()
+      .toLowerCase();
+    if (syncRole === 'receiver') {
+      return;
+    }
+    const opMode = (
+      this.configService.get<string>('POS_OPERATIONAL_MODE') ||
+      process.env.POS_OPERATIONAL_MODE ||
+      'local'
+    )
+      .trim()
+      .toLowerCase();
+    if (
+      [
+        'read_only_query',
+        'consulta',
+        'fenced_isolated',
+        'aislado',
+        'uncertain_blocked',
+      ].includes(opMode)
+    ) {
+      return;
+    }
     try {
       const config = await this.getConfig();
-      if (!config.enabled) return;
-
       const now = new Date();
       const businessParts = getBusinessDateParts(now);
       const currentHour = businessParts.hour;
       const currentMinute = businessParts.minute;
+
+      // Monitoreo horario proactivo de espacio libre en disco
+      const hourMonitorKey = `${businessParts.ymd}_${currentHour}`;
+      if (currentMinute === 0 && this.lastDiskMonitorHourKey !== hourMonitorKey) {
+        this.lastDiskMonitorHourKey = hourMonitorKey;
+        const disk = await this.inspectDiskSpace();
+        if (disk.availableDiskMb !== null && disk.availableDiskMb < config.minFreeDiskMb) {
+          const stored = await this.appConfigService.getByIdOrDefault(STATUS_CONFIG_KEY);
+          const prev = (stored?.data as Partial<StoredBackupRuntimeStatus>) || {};
+          const updatedAlertAt = await this.evaluateAndEmitDiskAlert(
+            disk,
+            config.minFreeDiskMb,
+            prev.lastLowDiskAlertAt,
+            now,
+          );
+          if (
+            updatedAlertAt !== (prev.lastLowDiskAlertAt ?? null) &&
+            typeof this.appConfigService?.upsert === 'function'
+          ) {
+            await this.appConfigService.upsert(STATUS_CONFIG_KEY, {
+              data: {
+                ...prev,
+                ...disk,
+                lastLowDiskAlertAt: updatedAlertAt,
+              },
+            });
+          }
+        }
+      }
+
+      if (!config.enabled) return;
 
       if (currentHour === config.hour && currentMinute === config.minute) {
         const dateKey = `${businessParts.ymd}_${currentHour}:${currentMinute}`;

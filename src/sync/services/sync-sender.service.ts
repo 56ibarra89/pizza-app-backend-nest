@@ -1,0 +1,388 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { SyncOutboxStatus } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import type {
+  ReceiveSyncBatchDto,
+  ReceiveSyncBatchResponseDto,
+  SyncEventEnvelopeDto,
+} from '../dto/sync-batch.dto';
+import {
+  SYNC_CONTRACT_VERSION,
+  type SyncEntityType,
+  type SyncOperationType,
+} from '../entities/sync-payload.types';
+import { SyncConfigService } from './sync-config.service';
+import { WriteAuthorityService } from './write-authority.service';
+
+export interface SyncBatchTransport {
+  sendBatch(
+    remoteBaseUrl: string,
+    sharedToken: string,
+    batch: ReceiveSyncBatchDto,
+  ): Promise<ReceiveSyncBatchResponseDto>;
+}
+
+const defaultHttpTransport: SyncBatchTransport = {
+  async sendBatch(remoteBaseUrl, sharedToken, batch) {
+    const response = await fetch(`${remoteBaseUrl}/sync/batches`, {
+      method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(45_000),
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${sharedToken}`,
+        'X-Sync-Origin': batch.originId,
+      },
+      body: JSON.stringify(batch),
+    });
+
+    const body = (await response.json().catch(() => null)) as
+      | (ReceiveSyncBatchResponseDto & { message?: unknown })
+      | null;
+    if (!response.ok || !body) {
+      const detail = Array.isArray(body?.message)
+        ? body.message.join(', ')
+        : typeof body?.message === 'string'
+          ? body.message
+          : `HTTP ${response.status}`;
+      const error = new Error(`Error enviando lote sync: ${detail}`) as Error & {
+        statusCode?: number;
+      };
+      error.statusCode = response.status;
+      throw error;
+    }
+    return body;
+  },
+};
+
+export function computeExponentialBackoffMs(
+  attempts: number,
+  baseMs: number,
+  maxMs: number,
+): number {
+  const exponent = Math.max(0, Math.min(attempts - 1, 10));
+  return Math.min(maxMs, baseMs * Math.pow(2, exponent));
+}
+
+@Injectable()
+export class SyncSenderService {
+  private readonly logger = new Logger(SyncSenderService.name);
+  private isFlushing = false;
+  private transport: SyncBatchTransport = defaultHttpTransport;
+
+  private lastConfirmedAt: Date | null = null;
+  private lastAttemptAt: Date | null = null;
+  private consecutiveFailures = 0;
+  private lastError: string | null = null;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly syncConfig: SyncConfigService,
+    @Optional() private readonly writeAuthority?: WriteAuthorityService,
+  ) {}
+
+  setTransportForTesting(customTransport: SyncBatchTransport): void {
+    this.transport = customTransport;
+  }
+
+  getRuntimeStats() {
+    return {
+      lastConfirmedAt: this.lastConfirmedAt,
+      lastAttemptAt: this.lastAttemptAt,
+      consecutiveFailures: this.consecutiveFailures,
+      lastError: this.lastError,
+      isFlushing: this.isFlushing,
+    };
+  }
+
+  @Cron('*/15 * * * * *')
+  async handleScheduledFlush(): Promise<void> {
+    if (!this.syncConfig.isSenderEnabled() || this.isFlushing) return;
+    if (this.writeAuthority) {
+      const mode = this.writeAuthority.getOperationalMode();
+      if (
+        mode === 'uncertain_blocked' ||
+        mode === 'recovery' ||
+        mode === 'fenced_isolated' ||
+        mode === 'read_only_query'
+      ) {
+        return;
+      }
+    }
+    await this.flushPendingBatches().catch((err) => {
+      this.logger.warn(`Fallo en ciclo programado de sincronización: ${err}`);
+    });
+  }
+
+  @Cron(CronExpression.EVERY_DAY_AT_4AM)
+  async handleScheduledRetentionCleanup(): Promise<void> {
+    if (!this.syncConfig.isOutboxCaptureEnabled()) return;
+    await this.pruneConfirmedEvents().catch((err) => {
+      this.logger.warn(
+        `No se pudo depurar el historial confirmado de SyncOutboxEvent: ${err}`,
+      );
+    });
+  }
+
+  /**
+   * Envía lotes pendientes hasta vaciar los elegibles o encontrar un error transitorio.
+   * Si no existen filas PENDING listas, no realiza ninguna petición HTTP (conserva horas Eco).
+   */
+  async flushPendingBatches(maxBatches = 10): Promise<{
+    batchesSent: number;
+    confirmedCount: number;
+    rejectedCount: number;
+  }> {
+    if (!this.syncConfig.isSenderEnabled()) {
+      return { batchesSent: 0, confirmedCount: 0, rejectedCount: 0 };
+    }
+    if (this.writeAuthority) {
+      const mode = this.writeAuthority.getOperationalMode();
+      if (
+        mode === 'uncertain_blocked' ||
+        mode === 'recovery' ||
+        mode === 'fenced_isolated' ||
+        mode === 'read_only_query'
+      ) {
+        return { batchesSent: 0, confirmedCount: 0, rejectedCount: 0 };
+      }
+    }
+    if (this.isFlushing) {
+      return { batchesSent: 0, confirmedCount: 0, rejectedCount: 0 };
+    }
+
+    const remoteBaseUrl = this.syncConfig.getRemoteBaseUrl();
+    const sharedToken = this.syncConfig.getSharedToken();
+    if (!remoteBaseUrl || !sharedToken) {
+      return { batchesSent: 0, confirmedCount: 0, rejectedCount: 0 };
+    }
+
+    this.isFlushing = true;
+    let batchesSent = 0;
+    let confirmedCount = 0;
+    let rejectedCount = 0;
+
+    try {
+      const batchSize = this.syncConfig.getBatchSize();
+
+      while (batchesSent < maxBatches) {
+        const now = new Date();
+        // Margen de 150 ms sobre createdAt para evitar encadenar sobre una transacción anterior aún en commit
+        const settledCutoff = new Date(now.getTime() - 150);
+        const pendingRows = await this.prisma.syncOutboxEvent.findMany({
+          where: {
+            status: SyncOutboxStatus.PENDING,
+            nextRetryAt: { lte: now },
+            createdAt: { lte: settledCutoff },
+          },
+          orderBy: { sequenceNumber: 'asc' },
+          take: batchSize,
+        });
+
+        if (pendingRows.length === 0) {
+          break;
+        }
+
+        // Agrupar por (originId, generation) manteniendo orden estricto
+        const targetOrigin = pendingRows[0].originId;
+        const targetGen = pendingRows[0].generation;
+        const groupRows = pendingRows.filter(
+          (row) =>
+            row.originId === targetOrigin && row.generation === targetGen,
+        );
+
+        const envelopes = await this.buildEnvelopesWithPredecessors(
+          targetOrigin,
+          targetGen,
+          groupRows,
+        );
+
+        const attemptTime = new Date();
+        this.lastAttemptAt = attemptTime;
+
+        const batchDto: ReceiveSyncBatchDto = {
+          contractVersion: SYNC_CONTRACT_VERSION,
+          originId: targetOrigin,
+          generation: targetGen,
+          sentAt: attemptTime.toISOString(),
+          events: envelopes,
+        };
+
+        try {
+          const response = await this.transport.sendBatch(
+            remoteBaseUrl,
+            sharedToken,
+            batchDto,
+          );
+
+          const allAckIds = [
+            ...new Set([
+              ...(response.confirmedEventIds ?? []),
+              ...(response.alreadyConfirmedIds ?? []),
+            ]),
+          ];
+          const confirmedAt = new Date();
+
+          if (allAckIds.length > 0) {
+            await this.prisma.syncOutboxEvent.updateMany({
+              where: { id: { in: allAckIds } },
+              data: {
+                status: SyncOutboxStatus.CONFIRMED,
+                confirmedAt,
+                lastAttemptAt: attemptTime,
+                lastError: null,
+              },
+            });
+            confirmedCount += allAckIds.length;
+            this.lastConfirmedAt = confirmedAt;
+          }
+
+          if (response.rejectedEvents?.length) {
+            for (const rejected of response.rejectedEvents) {
+              await this.prisma.syncOutboxEvent.update({
+                where: { id: rejected.eventId },
+                data: {
+                  status: SyncOutboxStatus.FAILED,
+                  attempts: { increment: 1 },
+                  lastAttemptAt: attemptTime,
+                  lastError: rejected.error,
+                },
+              });
+              rejectedCount += 1;
+            }
+            this.lastError = `Evento rechazado (${response.rejectedEvents[0].eventId}): ${response.rejectedEvents[0].error}`;
+          } else {
+            this.consecutiveFailures = 0;
+            this.lastError = null;
+          }
+
+          batchesSent += 1;
+          if (groupRows.length < batchSize) {
+            break;
+          }
+        } catch (err: unknown) {
+          const errorMessage =
+            err instanceof Error ? err.message : String(err);
+          this.consecutiveFailures += 1;
+          this.lastError = errorMessage;
+
+          const baseMs = this.syncConfig.getBaseBackoffMs();
+          const maxMs = this.syncConfig.getMaxBackoffMs();
+
+          await Promise.all(
+            groupRows.map((row) => {
+              const nextAttempts = row.attempts + 1;
+              const backoffMs = computeExponentialBackoffMs(
+                nextAttempts,
+                baseMs,
+                maxMs,
+              );
+              return this.prisma.syncOutboxEvent.update({
+                where: { id: row.id },
+                data: {
+                  attempts: nextAttempts,
+                  lastAttemptAt: attemptTime,
+                  nextRetryAt: new Date(attemptTime.getTime() + backoffMs),
+                  lastError: errorMessage,
+                },
+              });
+            }),
+          );
+          break;
+        }
+      }
+
+      return { batchesSent, confirmedCount, rejectedCount };
+    } finally {
+      this.isFlushing = false;
+    }
+  }
+
+  private async buildEnvelopesWithPredecessors(
+    originId: string,
+    generation: number,
+    rows: Array<{
+      id: string;
+      sequenceNumber: bigint;
+      schemaVersion: number;
+      entityType: string;
+      entityId: string;
+      operation: string;
+      entityVersionAt: Date;
+      businessDate: string;
+      payload: unknown;
+    }>,
+  ): Promise<SyncEventEnvelopeDto[]> {
+    const envelopes: SyncEventEnvelopeDto[] = [];
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      let prevSeq: number | null = null;
+
+      if (i > 0 && rows[i - 1].sequenceNumber === row.sequenceNumber - 1n) {
+        prevSeq = Number(rows[i - 1].sequenceNumber);
+      } else {
+        const predecessor = await this.prisma.syncOutboxEvent.findFirst({
+          where: {
+            originId,
+            generation,
+            sequenceNumber: { lt: row.sequenceNumber },
+          },
+          orderBy: { sequenceNumber: 'desc' },
+          select: { sequenceNumber: true },
+        });
+        prevSeq = predecessor ? Number(predecessor.sequenceNumber) : null;
+      }
+
+      envelopes.push({
+        eventId: row.id,
+        sequenceNumber: Number(row.sequenceNumber),
+        previousCommittedSequence: prevSeq,
+        schemaVersion: row.schemaVersion,
+        entityType: row.entityType as SyncEntityType,
+        entityId: row.entityId,
+        operation: row.operation as SyncOperationType,
+        entityVersionAt: row.entityVersionAt.toISOString(),
+        businessDate: row.businessDate,
+        payload: (row.payload ?? {}) as Record<string, unknown>,
+      });
+    }
+
+    return envelopes;
+  }
+
+  async pruneConfirmedEvents(now = new Date()): Promise<number> {
+    const retentionDays = this.syncConfig.getRetentionDays();
+    const cutoff = new Date(
+      now.getTime() - retentionDays * 24 * 60 * 60 * 1000,
+    );
+    const deleted = await this.prisma.syncOutboxEvent.deleteMany({
+      where: {
+        status: SyncOutboxStatus.CONFIRMED,
+        confirmedAt: { lt: cutoff },
+      },
+    });
+    if (deleted.count > 0) {
+      this.logger.log(
+        `Depurados ${deleted.count} eventos confirmados de SyncOutboxEvent (> ${retentionDays} días).`,
+      );
+    }
+    return deleted.count;
+  }
+
+  async retryFailedEvents(eventIds?: string[]): Promise<number> {
+    const updated = await this.prisma.syncOutboxEvent.updateMany({
+      where: {
+        status: SyncOutboxStatus.FAILED,
+        ...(eventIds?.length ? { id: { in: eventIds } } : {}),
+      },
+      data: {
+        status: SyncOutboxStatus.PENDING,
+        nextRetryAt: new Date(),
+      },
+    });
+    return updated.count;
+  }
+}

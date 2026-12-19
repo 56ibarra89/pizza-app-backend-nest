@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { CertificadoStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 import type {
   CertificateWithRelations,
   CreateCertificatePromotionData,
@@ -12,7 +13,10 @@ import type {
 export class PrismaCertificatePromotionsRepository implements ICertificatePromotionsRepository {
   private readonly includeRelations = { items: true } as const;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   list(): Promise<CertificateWithRelations[]> {
     return this.prisma.certificado.findMany({
@@ -36,29 +40,41 @@ export class PrismaCertificatePromotionsRepository implements ICertificatePromot
     });
   }
 
-  create(
+  async create(
     data: CreateCertificatePromotionData,
   ): Promise<CertificateWithRelations> {
     const { items, ...fields } = data;
 
-    return this.prisma.certificado.create({
+    const created = await this.prisma.certificado.create({
       data: {
         ...fields,
         items: { create: items },
       },
       include: this.includeRelations,
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCertificateById(tx, created.id);
+      });
+    }
+    return created;
   }
 
-  update(
+  async update(
     id: number,
     data: UpdateCertificatePromotionData,
   ): Promise<CertificateWithRelations> {
-    return this.prisma.certificado.update({
+    const updated = await this.prisma.certificado.update({
       where: { id },
       data,
       include: this.includeRelations,
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCertificateById(tx, updated.id);
+      });
+    }
+    return updated;
   }
 
   async markDeliveredIfAvailable(
@@ -69,6 +85,14 @@ export class PrismaCertificatePromotionsRepository implements ICertificatePromot
       where: { id, deletedAt: null, status: CertificadoStatus.DISPONIBLE },
       data: { status: CertificadoStatus.ENTREGADO, redeemedAt: at },
     });
+    if (
+      changed.count === 1 &&
+      this.syncOutbox?.isTransactionalOutboxActive(this.prisma)
+    ) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCertificateById(tx, id);
+      });
+    }
     return changed.count === 1 ? this.findById(id) : null;
   }
 
@@ -79,6 +103,14 @@ export class PrismaCertificatePromotionsRepository implements ICertificatePromot
       where: { id, deletedAt: null, status: CertificadoStatus.DISPONIBLE },
       data: { status: CertificadoStatus.ANULADO },
     });
+    if (
+      changed.count === 1 &&
+      this.syncOutbox?.isTransactionalOutboxActive(this.prisma)
+    ) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCertificateById(tx, id);
+      });
+    }
     return changed.count === 1 ? this.findById(id) : null;
   }
 
@@ -130,5 +162,10 @@ export class PrismaCertificatePromotionsRepository implements ICertificatePromot
         serial: `${existing.serial}#deleted-${id}`,
       },
     });
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await this.syncOutbox?.recordCertificateById(tx, id);
+      });
+    }
   }
 }

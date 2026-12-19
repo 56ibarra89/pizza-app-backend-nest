@@ -26,6 +26,11 @@ export class CreateOrderDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
+  paymentAttemptId?: string;
+
+  @IsOptional()
+  @IsString()
   @IsNotEmpty()
   customerId?: string;
 

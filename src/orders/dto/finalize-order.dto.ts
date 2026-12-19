@@ -7,6 +7,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -16,6 +17,11 @@ import { OrderStatusDto } from './order-status.dto';
 import { OrderPromotionSourceDto } from './order-promotion-source.dto';
 
 export class FinalizeOrderDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  paymentAttemptId?: string;
+
   @IsOptional()
   @IsISO8601({ strict: true })
   expectedUpdatedAt?: string;

@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CashExpense,
@@ -35,6 +36,7 @@ import {
 } from '../../users/interfaces/users.repository';
 import { toDbRole } from '../../users/mappers/user-role.mapper';
 import { reconcileShiftCash } from '../validators/shift-cash-count';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 type ShiftWithExpenses = Prisma.ShiftGetPayload<{
   include: { expenses: true };
@@ -49,6 +51,8 @@ export class PrismaShiftsRepository implements IShiftsRepository {
     private readonly prisma: PrismaService,
     @Inject(USERS_REPOSITORY)
     private readonly usersRepository: IUsersRepository,
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
   ) {}
 
   async findActive(): Promise<ShiftEntity | null> {
@@ -164,22 +168,32 @@ export class PrismaShiftsRepository implements IShiftsRepository {
     startTime: Date;
   }): Promise<ShiftEntity> {
     try {
-      const created = await this.prisma.shift.create({
-        data: {
-          cashierId: params.cashierId,
-          cashierSnapshotName: params.cashierSnapshotName,
-          cashRegisterSnapshotName: params.cashRegisterSnapshotName,
-          startTime: params.startTime,
-          openingAmount: params.openingAmount,
-          status: ShiftStatus.OPEN,
-          notes: params.notes,
-          cashSales: 0,
-          cardSales: 0,
-          appSales: 0,
-          totalSales: 0,
-        },
-        include: { expenses: true },
-      });
+      const createData = {
+        cashierId: params.cashierId,
+        cashierSnapshotName: params.cashierSnapshotName,
+        cashRegisterSnapshotName: params.cashRegisterSnapshotName,
+        startTime: params.startTime,
+        openingAmount: params.openingAmount,
+        status: ShiftStatus.OPEN,
+        notes: params.notes,
+        cashSales: 0,
+        cardSales: 0,
+        appSales: 0,
+        totalSales: 0,
+      };
+      const created = this.syncOutbox?.isTransactionalOutboxActive(this.prisma)
+        ? await this.prisma.$transaction(async (tx) => {
+            const row = await tx.shift.create({
+              data: createData,
+              include: { expenses: true },
+            });
+            await this.syncOutbox?.recordShiftById(tx, row.id, 'UPSERT');
+            return row;
+          })
+        : await this.prisma.shift.create({
+            data: createData,
+            include: { expenses: true },
+          });
       return this.map(created);
     } catch (error: unknown) {
       if (
@@ -444,6 +458,7 @@ export class PrismaShiftsRepository implements IShiftsRepository {
             }),
           },
         });
+        await this.syncOutbox?.recordShiftById(tx, updated.id, 'CLOSE');
         return this.map(updated);
       },
       {

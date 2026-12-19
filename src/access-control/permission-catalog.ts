@@ -193,6 +193,12 @@ export const PERMISSION_CATALOG = [
   ),
   permission('reports.read', 'Reportes', 'Consultar', 'Consultar reportes'),
   permission('reports.export', 'Reportes', 'Exportar', 'Exportar reportes'),
+  permission(
+    'owner.read',
+    'Consulta del dueño',
+    'Consultar',
+    'Consultar ventas, pedidos, facturas, frescura y PDF de facturas en el panel del dueño',
+  ),
   permission('customers.read', 'Clientes', 'Consultar', 'Consultar clientes'),
   permission(
     'customers.manage',
@@ -260,6 +266,7 @@ export const ADMIN_ONLY_PERMISSIONS = [
   'cash.configure',
   'reports.read',
   'reports.export',
+  'owner.read',
   'promotions.manage',
   'settings.manage',
   'audit.read',
@@ -394,3 +401,11 @@ export const SYSTEM_ROLE_NAMES: Record<UserRoleDto, string> = {
   [UserRoleDto.motorizado]: 'Motorizado',
   [UserRoleDto.despachador]: 'Despachador',
 };
+
+export const OWNER_READONLY_ROLE_CODE = 'dueno_consulta';
+
+export const OWNER_READONLY_PERMISSIONS = [
+  'home.access',
+  'settings.read',
+  'owner.read',
+] as const satisfies readonly PermissionCode[];

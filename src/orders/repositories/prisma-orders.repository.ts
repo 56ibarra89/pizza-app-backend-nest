@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import {
   PaymentMethod,
   Prisma,
@@ -31,12 +31,17 @@ import {
   lockOrderTables,
   occupyOrderTables,
 } from './order-table-occupancy';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 const MAX_TODAY_OR_ACTIVE_ORDERS = 500;
 
 @Injectable()
 export class PrismaOrdersRepository implements IOrdersRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional()
+    private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   private paidInRange(startDate: Date, endDate: Date): Prisma.OrderWhereInput {
     const dateRange = { gte: startDate, lte: endDate };
@@ -453,8 +458,14 @@ export class PrismaOrdersRepository implements IOrdersRepository {
       new Set((data.linkedTables ?? []).filter(Boolean)),
     );
     const opensTables = uniqueLinkedTables.length > 0 && !data.parentOrderId;
-    if (opensTables && !tx) {
-      return this.prisma.$transaction((transaction) => this.create(data, transaction));
+    if (
+      !tx &&
+      (opensTables ||
+        this.syncOutbox?.isTransactionalOutboxActive(this.prisma))
+    ) {
+      return this.prisma.$transaction((transaction) =>
+        this.create(data, transaction),
+      );
     }
     if (opensTables && tx) {
       await lockOrderTables(tx, uniqueLinkedTables);
@@ -572,10 +583,18 @@ export class PrismaOrdersRepository implements IOrdersRepository {
     if (opensTables && tx) {
       await occupyOrderTables(tx, uniqueLinkedTables);
     }
+    await this.syncOutbox?.recordOrderById(tx ?? this.prisma, created.id);
     return this.mapOrder(created);
   }
 
   async delete(id: string): Promise<void> {
+    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.order.delete({ where: { id } });
+        await this.syncOutbox?.recordOrderDeletion(tx, id);
+      });
+      return;
+    }
     await this.prisma.order.delete({ where: { id } });
   }
 
@@ -644,6 +663,11 @@ export class PrismaOrdersRepository implements IOrdersRepository {
     },
     tx?: Prisma.TransactionClient,
   ): Promise<OrderEntity> {
+    if (!tx && this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      return this.prisma.$transaction((transaction) =>
+        this.update(id, data, transaction),
+      );
+    }
     const updateData: Prisma.OrderUpdateInput = {
       subTotal: data.subTotal === undefined ? undefined : data.subTotal,
       discountAmount:
@@ -945,6 +969,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
       },
     });
 
+    await this.syncOutbox?.recordOrderById(tx ?? this.prisma, updated.id);
     return this.mapOrder(updated);
   }
 
@@ -1034,6 +1059,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
           },
         });
       }
+      await this.syncOutbox?.recordOrderById(tx, params.orderId);
     };
 
     if (externalTx) {
@@ -1052,6 +1078,11 @@ export class PrismaOrdersRepository implements IOrdersRepository {
     },
     tx?: Prisma.TransactionClient,
   ): Promise<Date> {
+    if (!tx && this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      return this.prisma.$transaction((transaction) =>
+        this.updateOperationalStatus(id, data, transaction),
+      );
+    }
     const updated = await (tx ?? this.prisma).order.update({
       where: { id },
       data: {
@@ -1060,6 +1091,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
       },
       select: { updatedAt: true },
     });
+    await this.syncOutbox?.recordOrderById(tx ?? this.prisma, id);
     return updated.updatedAt;
   }
 
