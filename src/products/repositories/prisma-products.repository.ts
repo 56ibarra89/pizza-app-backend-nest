@@ -25,6 +25,7 @@ const CATEGORY_EXTRAS_INCLUDE = {
 };
 
 const PRODUCT_BASE_INCLUDE = {
+  photo: { select: { version: true } },
   prices: { orderBy: { size: 'asc' as const } },
   comboGroups: {
     include: {
@@ -704,6 +705,7 @@ export class PrismaProductsRepository implements IProductsRepository {
       categoryId: string;
       name: string;
       description: string | null;
+      photo?: { version: string } | null;
       isActive: boolean;
       hasMultipleSizes: boolean;
       isCombo?: boolean;
@@ -798,6 +800,7 @@ export class PrismaProductsRepository implements IProductsRepository {
       requiresPreparation: p.category?.requiresPreparation,
       name: p.name,
       description: p.description ?? undefined,
+      ...(p.photo && { photoVersion: p.photo.version }),
       isActive: p.isActive,
       hasMultipleSizes: p.hasMultipleSizes,
       isCombo: p.isCombo ?? false,

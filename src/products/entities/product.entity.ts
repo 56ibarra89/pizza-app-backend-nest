@@ -35,6 +35,7 @@ export interface ProductEntity {
   requiresPreparation?: boolean;
   name: string;
   description?: string;
+  photoVersion?: string;
   isActive: boolean;
   hasMultipleSizes: boolean;
   isCombo?: boolean;

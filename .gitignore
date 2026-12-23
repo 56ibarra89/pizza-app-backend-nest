@@ -41,6 +41,7 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 storage/backups/
+storage/product-photos/
 .env.local
 
 # temp directory

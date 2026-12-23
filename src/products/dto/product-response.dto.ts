@@ -6,6 +6,7 @@ export interface ProductResponseDto {
   categoryId: string;
   name: string;
   description?: string;
+  photoVersion?: string;
   hasMultipleSizes: boolean;
   prices: ProductPriceDto[];
   extras?: ExtraIngredientEntity[];
