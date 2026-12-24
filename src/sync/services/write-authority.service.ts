@@ -10,6 +10,7 @@ import {
   OnModuleInit,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma, SyncOutboxStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -41,6 +42,12 @@ export interface ContingencyAllowedOperations {
 export type IsolationConfirmationMethod =
   | 'API_FENCED_VERIFIED'
   | 'PHYSICAL_POWER_OFF_ATTESTED';
+
+export interface RemoteAuthorityProbe {
+  operationalMode: PosOperationalMode;
+  activeOriginId: string | null;
+  generation: number;
+}
 
 export interface DiskFenceRecord {
   locked: boolean;
@@ -116,6 +123,7 @@ export class WriteAuthorityService implements OnModuleInit {
   private readonly logger = new Logger(WriteAuthorityService.name);
   private initialized = false;
   private isDraining = false;
+  private isRecheckingAuthority = false;
   private inFlightWrites = 0;
   private drainResolvers: Array<() => void> = [];
 
@@ -213,11 +221,7 @@ export class WriteAuthorityService implements OnModuleInit {
 
   async initializeAuthorityOnStartup(options?: {
     skipRemoteProbe?: boolean;
-    remoteProbeFn?: () => Promise<{
-      operationalMode: PosOperationalMode;
-      activeOriginId: string | null;
-      generation: number;
-    }>;
+    remoteProbeFn?: () => Promise<RemoteAuthorityProbe>;
   }): Promise<WriteAuthoritySnapshotDto> {
     const envMode = this.syncConfig.getOperationalMode();
     const role = this.syncConfig.getRole();
@@ -323,35 +327,7 @@ export class WriteAuthorityService implements OnModuleInit {
           ? await options.remoteProbeFn()
           : await this.probeRemoteAuthority();
 
-        const remoteTookAuthority =
-          remote.operationalMode === 'contingency' ||
-          (remote.activeOriginId !== null &&
-            remote.activeOriginId !== originId) ||
-          remote.generation > this.cachedGeneration;
-
-        if (remoteTookAuthority) {
-          const fenceToken = `auto-recovery-${randomUUID()}`;
-          this.cachedMode = 'recovery';
-          this.cachedWriteEnabled = false;
-          this.cachedActiveOriginId = remote.activeOriginId;
-          this.cachedFenceToken = fenceToken;
-          this.cachedFencedAt = new Date();
-          this.cachedIncidentNotes =
-            'Heroku asumió la autoridad de escritura mientras el servidor local estuvo apagado. Arranque bloqueado en modo recuperación.';
-          this.writeDiskFence({
-            locked: true,
-            mode: 'recovery',
-            fenceToken,
-            fencedAt: this.cachedFencedAt.toISOString(),
-            authorizedBy: 'startup-authority-probe',
-            reason: this.cachedIncidentNotes,
-            finalCommittedSequence: null,
-          });
-        } else {
-          this.cachedMode = 'local';
-          this.cachedWriteEnabled = true;
-          this.cachedActiveOriginId = originId;
-        }
+        this.applyRemoteAuthorityDecision(remote);
       } catch (err) {
         // Reinicio sin conectividad hacia Heroku: autoridad incierta -> requiere confirmación del responsable
         this.logger.warn(
@@ -380,11 +356,98 @@ export class WriteAuthorityService implements OnModuleInit {
     return this.getSnapshot();
   }
 
-  private async probeRemoteAuthority(): Promise<{
-    operationalMode: PosOperationalMode;
-    activeOriginId: string | null;
-    generation: number;
-  }> {
+  /** Devuelve si el servidor local conserva la autoridad de escritura. */
+  private applyRemoteAuthorityDecision(remote: RemoteAuthorityProbe): boolean {
+    const originId = this.syncConfig.getOriginId();
+    const remoteTookAuthority =
+      remote.operationalMode === 'contingency' ||
+      (remote.activeOriginId !== null && remote.activeOriginId !== originId) ||
+      remote.generation > this.cachedGeneration;
+
+    if (!remoteTookAuthority) {
+      this.cachedMode = 'local';
+      this.cachedWriteEnabled = true;
+      this.cachedActiveOriginId = originId;
+      return true;
+    }
+
+    const fenceToken = `auto-recovery-${randomUUID()}`;
+    this.cachedMode = 'recovery';
+    this.cachedWriteEnabled = false;
+    this.cachedActiveOriginId = remote.activeOriginId;
+    this.cachedFenceToken = fenceToken;
+    this.cachedFencedAt = new Date();
+    this.cachedIncidentNotes =
+      'Heroku asumió la autoridad de escritura mientras el servidor local estuvo apagado. Arranque bloqueado en modo recuperación.';
+    this.writeDiskFence({
+      locked: true,
+      mode: 'recovery',
+      fenceToken,
+      fencedAt: this.cachedFencedAt.toISOString(),
+      authorizedBy: 'startup-authority-probe',
+      reason: this.cachedIncidentNotes,
+      finalCommittedSequence: null,
+    });
+    return false;
+  }
+
+  /**
+   * Un arranque sin internet queda bloqueado. Mientras siga así, vuelve a consultar a Heroku y
+   * aplica la misma decisión del arranque; sin respuesta, conserva el bloqueo.
+   */
+  @Cron(CronExpression.EVERY_30_SECONDS)
+  async recheckUncertainAuthority(
+    remoteProbeFn: () => Promise<RemoteAuthorityProbe> = () =>
+      this.probeRemoteAuthority(),
+  ): Promise<void> {
+    if (
+      this.isRecheckingAuthority ||
+      this.cachedMode !== 'uncertain_blocked' ||
+      !this.initialized ||
+      !this.syncConfig.isSenderEnabled() ||
+      this.syncConfig.isCatalogOnly()
+    ) {
+      return;
+    }
+
+    this.isRecheckingAuthority = true;
+    try {
+      const remote = await remoteProbeFn().catch(() => null);
+      // El responsable pudo confirmar la autoridad mientras se esperaba la respuesta
+      if (!remote || this.getOperationalMode() !== 'uncertain_blocked') return;
+
+      const keepsAuthority = this.applyRemoteAuthorityDecision(remote);
+      if (keepsAuthority) this.cachedIncidentNotes = null;
+      await this.persistCurrentState();
+      await this.recordTransition({
+        fromMode: 'uncertain_blocked',
+        toMode: keepsAuthority ? 'local' : 'recovery',
+        fromGeneration: this.cachedGeneration,
+        toGeneration: this.cachedGeneration,
+        activeOriginId: this.cachedActiveOriginId,
+        priorContiguousSequence: this.cachedPriorContiguousSequence,
+        isolationConfirmed: false,
+        actorUsername: 'system',
+        reason:
+          keepsAuthority
+            ? 'Conexión recuperada: Heroku confirmó que no asumió la operación.'
+            : 'Conexión recuperada: Heroku había asumido la operación.',
+      });
+      this.logger.log(
+        `Autoridad verificada con Heroku tras recuperar la conexión: ${keepsAuthority ? 'local' : 'recovery'}.`,
+      );
+    } catch (err) {
+      this.logger.error(
+        `No se pudo guardar la verificación de autoridad: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    } finally {
+      this.isRecheckingAuthority = false;
+    }
+  }
+
+  private async probeRemoteAuthority(): Promise<RemoteAuthorityProbe> {
     const baseUrl = this.syncConfig.getRemoteBaseUrl();
     const token = this.syncConfig.getSharedToken();
     if (!baseUrl || !token) {
@@ -404,11 +467,7 @@ export class WriteAuthorityService implements OnModuleInit {
     if (!response.ok) {
       throw new Error(`HTTP ${response.status} al consultar /sync/authority-probe`);
     }
-    return (await response.json()) as {
-      operationalMode: PosOperationalMode;
-      activeOriginId: string | null;
-      generation: number;
-    };
+    return (await response.json()) as RemoteAuthorityProbe;
   }
 
   getOperationalMode(): PosOperationalMode {
