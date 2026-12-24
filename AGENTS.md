@@ -46,6 +46,7 @@ src/<dominio>/
 - **Correlativos (`Correlativo`)**:
   - Consumo secuencial bajo bloqueo `FOR UPDATE`.
   - El servicio nunca crea rangos: sin uno `ACTIVO` registrado, al agotarse el autorizado o si el activo es un `AUTO-*` de versiones anteriores, rechaza la factura con el código `INVOICE_RANGE_REQUIRED`. Un rango vencido lanza `BadRequestException('El correlativo está VENCIDO')`.
+  - Un rango con facturas emitidas no se elimina; el que no tiene se elimina también en la réplica mediante un evento `DELETE`.
 
 ### 3. Zona Horaria de Negocio (`America/Managua`)
 - **Nunca** utilices `new Date().toISOString().slice(0, 10)` ni `setHours(0, 0, 0, 0)` dependiente del servidor para calcular el inicio o fin del día comercial.

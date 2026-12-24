@@ -435,11 +435,26 @@ export class SyncReceiverService {
       if (shouldApply) {
         switch (event.entityType) {
           case 'CORRELATIVO':
-            await this.applyCorrelativo(
-              tx,
-              event.payload as unknown as CorrelativoSyncPayloadV1,
-              { originId, generation, sequenceNumber: seqBig, versionAt },
-            );
+            if (event.operation === 'DELETE') {
+              // Un rango con facturas nunca se borra: ellas dependen de él.
+              await tx.correlativo.deleteMany({
+                where: { id: event.entityId, invoiceOrders: { none: {} } },
+              });
+              await this.recordEntityVersion(tx, {
+                entityType: 'CORRELATIVO',
+                entityId: event.entityId,
+                versionAt,
+                originId,
+                generation,
+                sequenceNumber: seqBig,
+              });
+            } else {
+              await this.applyCorrelativo(
+                tx,
+                event.payload as unknown as CorrelativoSyncPayloadV1,
+                { originId, generation, sequenceNumber: seqBig, versionAt },
+              );
+            }
             break;
           case 'SHIFT':
             await this.applyShift(

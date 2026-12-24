@@ -426,14 +426,23 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
   }
 
   async deleteById(id: string): Promise<void> {
-    try {
-      await this.prisma.correlativo.delete({ where: { id } });
-    } catch (e: any) {
-      if (e.code === 'P2025') {
-        throw new NotFoundException('Correlativo no encontrado');
+    await this.prisma.$transaction(async (tx) => {
+      const range = await tx.correlativo.findUnique({ where: { id } });
+      if (!range) throw new NotFoundException('Correlativo no encontrado');
+
+      // El mismo bloqueo que usa la facturación: nadie emite mientras se cuenta.
+      await acquireCorrelativoLock(tx, range.documentType);
+      const issued = await tx.order.count({
+        where: { invoiceCorrelativoId: id },
+      });
+      if (issued > 0) {
+        throw new BadRequestException(
+          `No se puede eliminar: la resolución ${range.resolutionNumber} ya tiene facturas emitidas (${issued}). Si ya no se usa, edítalo y cambia su estado a Vencido.`,
+        );
       }
-      throw e;
-    }
+      await this.syncOutbox?.recordCorrelativoById(tx, id, new Date(), 'DELETE');
+      await tx.correlativo.deleteMany({ where: { id } });
+    });
   }
 
   private map(row: {

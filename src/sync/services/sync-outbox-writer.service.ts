@@ -496,6 +496,7 @@ export class SyncOutboxWriterService {
     tx: OutboxCapableClient | undefined,
     correlativoId: string,
     versionAt = new Date(),
+    operation: 'UPSERT' | 'DELETE' = 'UPSERT',
   ): Promise<void> {
     if (
       !this.canRecord(tx) ||
@@ -511,7 +512,7 @@ export class SyncOutboxWriterService {
     await this.enqueue(tx, {
       entityType: 'CORRELATIVO',
       entityId: row.id,
-      operation: 'UPSERT',
+      operation,
       entityVersionAt: versionAt,
       businessDateRef: versionAt,
       payload: this.serializeCorrelativo(row),
