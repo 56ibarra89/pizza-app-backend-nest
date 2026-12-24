@@ -454,6 +454,47 @@ describe('BackupsService restore safeguards (H03)', () => {
     ]);
   });
 
+  const dumpHeader = (server: string, tool: string) =>
+    `--\n-- PostgreSQL database dump\n--\n\n\\restrict abc\n\n-- Dumped from database version ${server}\n-- Dumped by pg_dump version ${tool}\n`;
+
+  it('descarta y avisa si pg_dump es más nuevo que el servidor', async () => {
+    const notifications = {
+      emitSystemAlert: jest.fn().mockRejectedValue(new Error('sin avisos')),
+    };
+    const service = createGenerator({ notifications });
+    dumpWith(dumpHeader('16.16', '18.6') + DUMP_END);
+    await expect(service.generateBackup('MANUAL')).rejects.toThrow(
+      /pg_dump 18 no es compatible con PostgreSQL 16.*PG_DUMP_PATH/,
+    );
+    expect(notifications.emitSystemAlert).toHaveBeenCalledWith(
+      expect.stringMatching(/versión incompatible/),
+      expect.stringMatching(/versión 16/),
+    );
+    expect(fs.readdirSync(path.join(tempDir, 'respaldos'))).toEqual([]);
+  });
+
+  it('acepta la misma versión mayor aunque difiera la revisión', async () => {
+    const service = createGenerator();
+    dumpWith(dumpHeader('16.4 (Debian 16.4-1)', '16.16') + DUMP_END);
+    await expect(service.generateBackup('MANUAL')).resolves.toMatchObject({
+      location: 'LOCAL',
+    });
+  });
+
+  it('no restaura si la copia de seguridad previa sería incompatible', async () => {
+    const service = createGenerator();
+    fs.mkdirSync(path.join(tempDir, 'respaldos'));
+    fs.copyFileSync(
+      validSqlFile,
+      path.join(tempDir, 'respaldos', 'origen.sql'),
+    );
+    dumpWith(dumpHeader('16.16', '18.6') + DUMP_END);
+    await expect(
+      service.restoreBackup({ filename: 'origen.sql' }),
+    ).rejects.toThrow(/no es compatible/);
+    expect(execFileMock).toHaveBeenCalledTimes(1);
+  });
+
   it('rechaza restaurar una copia truncada antes de tocar la base', async () => {
     const service = createService();
     fs.writeFileSync(validSqlFile, 'SELECT 1;');

@@ -20,7 +20,7 @@ node scripts/verify-isolated-restore.mjs <respaldo.sql> --db-url <URL> --report-
 
 Crea una base temporal, restaura, compara cada foto con su huella y elimina la base. El acta lista producto, versión, tamaño y huella. `COPIA PARCIAL` indica fotos sin imagen o alteradas.
 
-Usa `pg_dump` y `psql` de la misma versión mayor que el servidor (`PG_DUMP_PATH` y `PSQL_PATH`). Un volcado hecho con `pg_dump` 17 o posterior no se restaura en PostgreSQL 16 porque incluye `transaction_timeout`.
+Usa `pg_dump` y `psql` de la misma versión mayor que el servidor (`PG_DUMP_PATH` y `PSQL_PATH`). Un volcado hecho con `pg_dump` 17 o posterior no se restaura en PostgreSQL 16 porque incluye `transaction_timeout`. Por eso la aplicación descarta el respaldo y avisa si `pg_dump` es más nuevo que el servidor. Tampoco inicia una restauración, porque su copia de seguridad previa no serviría.
 
 ## Límites
 

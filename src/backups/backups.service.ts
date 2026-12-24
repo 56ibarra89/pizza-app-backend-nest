@@ -40,6 +40,7 @@ import { SystemLogsService } from '../system-logs/services/system-logs.service';
 import { ProductPhotoRepository } from '../products/interfaces/product-photo.repository';
 import { WriteAuthorityService } from '../sync/services/write-authority.service';
 import {
+  findDumpVersionMismatch,
   isCompleteSqlDump,
   isSqlBackupFilename,
   MAX_BACKUP_UPLOAD_BYTES,
@@ -635,6 +636,17 @@ export class BackupsService implements OnModuleInit {
 
       if (!(await isCompleteSqlDump(partialPath))) {
         throw new Error('El volcado quedó incompleto y se descartó');
+      }
+      const mismatch = await findDumpVersionMismatch(partialPath);
+      if (mismatch) {
+        const { server, tool } = mismatch;
+        const message = `La copia se descartó: pg_dump ${tool} no es compatible con PostgreSQL ${server} y podría no restaurarse. Instala las herramientas cliente de la versión ${server} y define PG_DUMP_PATH y PSQL_PATH.`;
+        await this.notifications
+          ?.emitSystemAlert('Respaldo con versión incompatible', message)
+          .catch((err) =>
+            this.logger.warn(`No se pudo emitir el aviso de versión: ${err}`),
+          );
+        throw new Error(message);
       }
       fs.renameSync(partialPath, destinationPath);
 

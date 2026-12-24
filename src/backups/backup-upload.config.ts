@@ -38,6 +38,34 @@ export async function isCompleteSqlDump(filePath: string): Promise<boolean> {
   }
 }
 
+/**
+ * Un pg_dump más nuevo que el servidor puede crear copias que ese mismo servidor
+ * no restaura. Las versiones constan en el encabezado del volcado.
+ */
+export async function findDumpVersionMismatch(
+  filePath: string,
+): Promise<{ server: number; tool: number } | null> {
+  const file = await open(filePath, 'r');
+  try {
+    const { buffer, bytesRead } = await file.read(
+      Buffer.alloc(1024),
+      0,
+      1024,
+      0,
+    );
+    const header = buffer.toString('utf8', 0, bytesRead);
+    const server = Number(
+      /^-- Dumped from database version (\d+)/m.exec(header)?.[1],
+    );
+    const tool = Number(
+      /^-- Dumped by pg_dump version (\d+)/m.exec(header)?.[1],
+    );
+    return tool > server ? { server, tool } : null;
+  } finally {
+    await file.close();
+  }
+}
+
 export const backupUploadOptions = {
   storage: diskStorage({
     destination: os.tmpdir(),
