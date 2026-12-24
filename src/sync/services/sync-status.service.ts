@@ -118,6 +118,7 @@ export class SyncStatusService {
   }
 
   async getStatus(now = new Date()): Promise<SyncStatusResponseDto> {
+    const scope = this.syncConfig.getOutboxScope();
     const [
       pendingCount,
       failedCount,
@@ -127,21 +128,21 @@ export class SyncStatusService {
       checkpoints,
     ] = await Promise.all([
       this.prisma.syncOutboxEvent.count({
-        where: { status: SyncOutboxStatus.PENDING },
+        where: { ...scope, status: SyncOutboxStatus.PENDING },
       }),
       this.prisma.syncOutboxEvent.count({
-        where: { status: SyncOutboxStatus.FAILED },
+        where: { ...scope, status: SyncOutboxStatus.FAILED },
       }),
       this.prisma.syncOutboxEvent.count({
-        where: { status: SyncOutboxStatus.CONFIRMED },
+        where: { ...scope, status: SyncOutboxStatus.CONFIRMED },
       }),
       this.prisma.syncOutboxEvent.findFirst({
-        where: { status: SyncOutboxStatus.PENDING },
+        where: { ...scope, status: SyncOutboxStatus.PENDING },
         orderBy: { createdAt: 'asc' },
         select: { createdAt: true, lastError: true },
       }),
       this.prisma.syncOutboxEvent.findFirst({
-        where: { status: SyncOutboxStatus.CONFIRMED },
+        where: { ...scope, status: SyncOutboxStatus.CONFIRMED },
         orderBy: { confirmedAt: 'desc' },
         select: { confirmedAt: true },
       }),

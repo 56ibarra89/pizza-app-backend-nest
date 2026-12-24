@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Prisma } from '@prisma/client';
 import { MAX_SYNC_BATCH_EVENTS } from '../dto/sync-batch.dto';
 
 export type SyncNodeRole = 'sender' | 'receiver' | 'bidirectional';
@@ -75,7 +76,41 @@ export class SyncConfigService {
   isSenderEnabled(): boolean {
     const role = this.getRole();
     if (role === 'receiver') return false;
-    return Boolean(this.getRemoteBaseUrl() && this.getSharedToken());
+    return Boolean(this.getSenderBaseUrl() && this.getSenderToken());
+  }
+
+  // Un destino de catálogo no participa en la autoridad de caja ni en recuperación.
+  isCatalogOnly(): boolean {
+    return Boolean(this.config.get<string>('SYNC_CATALOG_REMOTE_URL')?.trim());
+  }
+
+  getSenderBaseUrl(): string | null {
+    const url = this.config.get<string>('SYNC_CATALOG_REMOTE_URL')?.trim();
+    if (!url) return this.getRemoteBaseUrl();
+    if (this.getRemoteBaseUrl()) {
+      throw new Error(
+        'Configura solo una URL de sincronización, general o de catálogo.',
+      );
+    }
+    return this.validateRemoteUrl(url);
+  }
+
+  getSenderToken(): string | null {
+    if (!this.isCatalogOnly()) return this.getSharedToken();
+    const token = this.config.get<string>('SYNC_CATALOG_TOKEN')?.trim();
+    return token && token.length >= 24 ? token : null;
+  }
+
+  getOutboxScope(): Prisma.SyncOutboxEventWhereInput {
+    if (!this.isCatalogOnly()) return {};
+    return {
+      originId: this.getOriginId(),
+      generation: this.getGeneration(),
+      OR: [
+        { entityType: { in: ['KITCHEN', 'CATEGORY', 'PRODUCT'] } },
+        { entityType: 'APP_CONFIG', entityId: 'packaging_sizes' },
+      ],
+    };
   }
 
   isReceiverEnabled(): boolean {
@@ -110,8 +145,11 @@ export class SyncConfigService {
       process.env.SYNC_REMOTE_URL ||
       ''
     ).trim();
-    if (!raw) return null;
+    return this.validateRemoteUrl(raw);
+  }
 
+  private validateRemoteUrl(raw: string): string | null {
+    if (!raw) return null;
     const parsed = new URL(raw);
     const allowInsecureLocal =
       (

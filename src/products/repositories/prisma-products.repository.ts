@@ -4,6 +4,7 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { IProductsRepository } from '../interfaces/products.repository';
 import type { CategoryEntity } from '../entities/category.entity';
@@ -213,33 +214,32 @@ export class PrismaProductsRepository implements IProductsRepository {
         throw new NotFoundException('Categoría no encontrada');
       }
     }
-    const updated = await this.prisma.category.update({
-      where: { id },
-      data: {
-        label: dto.label,
-        icon: dto.icon,
-        kitchenId: dto.kitchenId,
-        requiresPreparation: dto.requiresPreparation,
-      },
-      include: {
-        extras: {
-          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-          include: CATEGORY_EXTRAS_INCLUDE,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.category.update({
+        where: { id },
+        data: {
+          label: dto.label,
+          icon: dto.icon,
+          kitchenId: dto.kitchenId,
+          requiresPreparation: dto.requiresPreparation,
         },
-        products: {
-          where: { deletedAt: null },
-          orderBy: { name: 'asc' },
-          include: PRODUCT_BASE_INCLUDE,
+        include: {
+          extras: {
+            orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+            include: CATEGORY_EXTRAS_INCLUDE,
+          },
+          products: {
+            where: { deletedAt: null },
+            orderBy: { name: 'asc' },
+            include: PRODUCT_BASE_INCLUDE,
+          },
         },
-      },
+      });
+      await this.syncOutbox?.recordCategoryById(tx, row.id);
+      return row;
     });
 
     this.invalidateCategoryRevenueCache();
-    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
-      await this.prisma.$transaction(async (tx) => {
-        await this.syncOutbox?.recordCategoryById(tx, updated.id);
-      });
-    }
     return {
       id: updated.id,
       label: updated.label,
@@ -312,26 +312,23 @@ export class PrismaProductsRepository implements IProductsRepository {
         'Ya existe un extra con ese nombre en la categoría',
       );
 
-    const extra = await this.prisma.categoryExtra.create({
-      data: {
-        categoryId,
-        name: dto.name.trim(),
-        isActive: dto.isActive ?? true,
-        sortOrder: dto.sortOrder ?? 0,
-        prices: {
-          create: dto.prices.map((price) => ({
-            size: price.size,
-            price: price.price,
-          })),
+    const extra = await this.writeExtra(categoryId, (tx) =>
+      tx.categoryExtra.create({
+        data: {
+          categoryId,
+          name: dto.name.trim(),
+          isActive: dto.isActive ?? true,
+          sortOrder: dto.sortOrder ?? 0,
+          prices: {
+            create: dto.prices.map((price) => ({
+              size: price.size,
+              price: price.price,
+            })),
+          },
         },
-      },
-      include: CATEGORY_EXTRAS_INCLUDE,
-    });
-    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
-      await this.prisma.$transaction(async (tx) => {
-        await this.syncOutbox?.recordCategoryById(tx, categoryId);
-      });
-    }
+        include: CATEGORY_EXTRAS_INCLUDE,
+      }),
+    );
     return this.mapExtra(extra);
   }
 
@@ -360,7 +357,7 @@ export class PrismaProductsRepository implements IProductsRepository {
         );
     }
 
-    const extra = await this.prisma.$transaction(async (tx) => {
+    const extra = await this.writeExtra(categoryId, async (tx) => {
       if (dto.prices)
         await tx.categoryExtraPrice.deleteMany({ where: { extraId } });
       return tx.categoryExtra.update({
@@ -381,11 +378,6 @@ export class PrismaProductsRepository implements IProductsRepository {
         include: CATEGORY_EXTRAS_INCLUDE,
       });
     });
-    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
-      await this.prisma.$transaction(async (tx) => {
-        await this.syncOutbox?.recordCategoryById(tx, categoryId);
-      });
-    }
     return this.mapExtra(extra);
   }
 
@@ -393,16 +385,32 @@ export class PrismaProductsRepository implements IProductsRepository {
     categoryId: string,
     extraId: string,
   ): Promise<void> {
-    const deleted = await this.prisma.categoryExtra.deleteMany({
-      where: { id: extraId, categoryId },
-    });
-    if (!deleted.count)
-      throw new NotFoundException('Extra no encontrado en la categoría');
-    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
-      await this.prisma.$transaction(async (tx) => {
-        await this.syncOutbox?.recordCategoryById(tx, categoryId);
+    await this.writeExtra(categoryId, async (tx) => {
+      const deleted = await tx.categoryExtra.deleteMany({
+        where: { id: extraId, categoryId },
       });
-    }
+      if (!deleted.count)
+        throw new NotFoundException('Extra no encontrado en la categoría');
+    });
+  }
+
+  private writeExtra<T>(
+    categoryId: string,
+    write: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      if (!this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+        return write(tx);
+      }
+      // Los extras viajan juntos. Serializar por categoría evita perder ediciones simultáneas.
+      await tx.category.update({
+        where: { id: categoryId, deletedAt: null },
+        data: { updatedAt: new Date() },
+      });
+      const result = await write(tx);
+      await this.syncOutbox.recordCategoryById(tx, categoryId);
+      return result;
+    });
   }
 
   async getProducts(params?: {
@@ -453,53 +461,52 @@ export class PrismaProductsRepository implements IProductsRepository {
 
   async createProduct(dto: CreateProductDto): Promise<ProductEntity> {
     await this.assertValidProductReferences(dto.categoryId, dto.comboGroups);
-    const created = await this.prisma.product.create({
-      data: {
-        categoryId: dto.categoryId,
-        name: dto.name,
-        description: dto.description,
-        isActive: dto.isActive ?? true,
-        hasMultipleSizes: dto.hasMultipleSizes ?? false,
-        isCombo: dto.isCombo ?? false,
-        prices: {
-          create: dto.prices.map((p) => ({ size: p.size, price: p.price })),
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.product.create({
+        data: {
+          categoryId: dto.categoryId,
+          name: dto.name,
+          description: dto.description,
+          isActive: dto.isActive ?? true,
+          hasMultipleSizes: dto.hasMultipleSizes ?? false,
+          isCombo: dto.isCombo ?? false,
+          prices: {
+            create: dto.prices.map((p) => ({ size: p.size, price: p.price })),
+          },
+          comboGroups: dto.comboGroups?.length
+            ? {
+                create: dto.comboGroups.map((g) => ({
+                  name: g.name,
+                  requiredCount: g.requiredCount,
+                  options: {
+                    create: g.options.map((o) => ({
+                      itemProductId: o.itemProductId,
+                      size: o.size || null,
+                      extraPrice: o.extraPrice ?? 0,
+                    })),
+                  },
+                })),
+              }
+            : undefined,
         },
-        comboGroups: dto.comboGroups?.length
-          ? {
-              create: dto.comboGroups.map((g) => ({
-                name: g.name,
-                requiredCount: g.requiredCount,
-                options: {
-                  create: g.options.map((o) => ({
-                    itemProductId: o.itemProductId,
-                    size: o.size || null,
-                    extraPrice: o.extraPrice ?? 0,
-                  })),
-                },
-              })),
-            }
-          : undefined,
-      },
-      include: {
-        ...PRODUCT_BASE_INCLUDE,
-        category: {
-          include: {
-            extras: {
-              where: { isActive: true },
-              orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-              include: CATEGORY_EXTRAS_INCLUDE,
+        include: {
+          ...PRODUCT_BASE_INCLUDE,
+          category: {
+            include: {
+              extras: {
+                where: { isActive: true },
+                orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+                include: CATEGORY_EXTRAS_INCLUDE,
+              },
             },
           },
         },
-      },
+      });
+      await this.syncOutbox?.recordProductById(tx, row.id);
+      return row;
     });
 
     this.invalidateCategoryRevenueCache();
-    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
-      await this.prisma.$transaction(async (tx) => {
-        await this.syncOutbox?.recordProductById(tx, created.id);
-      });
-    }
     return this.mapProduct(created);
   }
 
@@ -543,7 +550,7 @@ export class PrismaProductsRepository implements IProductsRepository {
       if (dto.comboGroups || dto.isCombo === false) {
         await tx.comboGroup.deleteMany({ where: { productId: id } });
       }
-      return tx.product.update({
+      const row = await tx.product.update({
         where: { id },
         data: {
           categoryId: dto.categoryId,
@@ -592,14 +599,11 @@ export class PrismaProductsRepository implements IProductsRepository {
           },
         },
       });
+      await this.syncOutbox?.recordProductById(tx, row.id);
+      return row;
     });
 
     this.invalidateCategoryRevenueCache();
-    if (this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
-      await this.prisma.$transaction(async (tx) => {
-        await this.syncOutbox?.recordProductById(tx, updated.id);
-      });
-    }
     return this.mapProduct(updated);
   }
 

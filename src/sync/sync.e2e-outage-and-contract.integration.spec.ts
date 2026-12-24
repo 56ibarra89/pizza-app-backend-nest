@@ -533,6 +533,7 @@ describe('Fase 3 Sync Outage, Lost-ACK, Restart & HTTP Contract Integration', ()
 
   const localEnv: Record<string, string> = {
     SYNC_ROLE: 'sender',
+    SYNC_OUTBOX_ENABLED: 'true',
     SYNC_ORIGIN_ID: 'local-diriamba',
     SYNC_GENERATION: '1',
     SYNC_REMOTE_URL: 'https://pizzatogo-api.herokuapp.com',

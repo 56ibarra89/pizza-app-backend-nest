@@ -77,10 +77,14 @@ export class SyncOutboxWriterService {
     );
   }
 
-  private canRecord(tx?: OutboxCapableClient): tx is Prisma.TransactionClient {
+  private canRecord(
+    tx: OutboxCapableClient | undefined,
+    catalog = false,
+  ): tx is Prisma.TransactionClient {
     return Boolean(
       tx &&
         this.isCaptureEnabled() &&
+        (catalog || !this.syncConfig.isCatalogOnly()) &&
         typeof tx.syncOutboxEvent?.create === 'function',
     );
   }
@@ -510,7 +514,7 @@ export class SyncOutboxWriterService {
     kitchenId: string,
   ): Promise<void> {
     if (
-      !this.canRecord(tx) ||
+      !this.canRecord(tx, true) ||
       typeof tx.kitchen?.findUnique !== 'function'
     ) {
       return;
@@ -540,7 +544,7 @@ export class SyncOutboxWriterService {
     kitchenId: string,
     deletedAt = new Date(),
   ): Promise<void> {
-    if (!this.canRecord(tx)) return;
+    if (!this.canRecord(tx, true)) return;
     await this.enqueue(tx, {
       entityType: 'KITCHEN',
       entityId: kitchenId,
@@ -563,7 +567,7 @@ export class SyncOutboxWriterService {
     categoryId: string,
   ): Promise<void> {
     if (
-      !this.canRecord(tx) ||
+      !this.canRecord(tx, true) ||
       typeof tx.category?.findUnique !== 'function'
     ) {
       return;
@@ -617,7 +621,7 @@ export class SyncOutboxWriterService {
     productId: string,
   ): Promise<void> {
     if (
-      !this.canRecord(tx) ||
+      !this.canRecord(tx, true) ||
       typeof tx.product?.findUnique !== 'function'
     ) {
       return;
@@ -744,7 +748,7 @@ export class SyncOutboxWriterService {
   ): Promise<void> {
     if (
       NON_REPLICATED_APP_CONFIG_IDS.has(configId) ||
-      !this.canRecord(tx) ||
+      !this.canRecord(tx, configId === 'packaging_sizes') ||
       typeof tx.appConfig?.findUnique !== 'function'
     ) {
       return;

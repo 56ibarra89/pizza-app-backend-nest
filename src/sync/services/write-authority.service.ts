@@ -313,7 +313,11 @@ export class WriteAuthorityService implements OnModuleInit {
     }
 
     // 5. Nodo local con sincronización remota configurada: al REINICIAR verifica si Heroku tomó la autoridad
-    if (this.syncConfig.isSenderEnabled() && !options?.skipRemoteProbe) {
+    if (
+      this.syncConfig.isSenderEnabled() &&
+      !this.syncConfig.isCatalogOnly() &&
+      !options?.skipRemoteProbe
+    ) {
       try {
         const remote = options?.remoteProbeFn
           ? await options.remoteProbeFn()

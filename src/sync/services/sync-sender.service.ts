@@ -153,8 +153,8 @@ export class SyncSenderService {
       return { batchesSent: 0, confirmedCount: 0, rejectedCount: 0 };
     }
 
-    const remoteBaseUrl = this.syncConfig.getRemoteBaseUrl();
-    const sharedToken = this.syncConfig.getSharedToken();
+    const remoteBaseUrl = this.syncConfig.getSenderBaseUrl();
+    const sharedToken = this.syncConfig.getSenderToken();
     if (!remoteBaseUrl || !sharedToken) {
       return { batchesSent: 0, confirmedCount: 0, rejectedCount: 0 };
     }
@@ -166,20 +166,27 @@ export class SyncSenderService {
 
     try {
       const batchSize = this.syncConfig.getBatchSize();
+      const catalogOnly = this.syncConfig.isCatalogOnly();
 
       while (batchesSent < maxBatches) {
         const now = new Date();
         // Margen de 150 ms sobre createdAt para evitar encadenar sobre una transacción anterior aún en commit
         const settledCutoff = new Date(now.getTime() - 150);
-        const pendingRows = await this.prisma.syncOutboxEvent.findMany({
+        const rows = await this.prisma.syncOutboxEvent.findMany({
           where: {
+            ...this.syncConfig.getOutboxScope(),
             status: SyncOutboxStatus.PENDING,
-            nextRetryAt: { lte: now },
+            ...(!catalogOnly && { nextRetryAt: { lte: now } }),
             createdAt: { lte: settledCutoff },
           },
           orderBy: { sequenceNumber: 'asc' },
           take: batchSize,
         });
+        // Un producto no puede adelantar a su categoría si está en reintento.
+        const waiting = catalogOnly
+          ? rows.findIndex((row) => row.nextRetryAt > now)
+          : -1;
+        const pendingRows = waiting < 0 ? rows : rows.slice(0, waiting);
 
         if (pendingRows.length === 0) {
           break;
@@ -326,6 +333,7 @@ export class SyncSenderService {
       } else {
         const predecessor = await this.prisma.syncOutboxEvent.findFirst({
           where: {
+            ...this.syncConfig.getOutboxScope(),
             originId,
             generation,
             sequenceNumber: { lt: row.sequenceNumber },
@@ -360,6 +368,7 @@ export class SyncSenderService {
     );
     const deleted = await this.prisma.syncOutboxEvent.deleteMany({
       where: {
+        ...this.syncConfig.getOutboxScope(),
         status: SyncOutboxStatus.CONFIRMED,
         confirmedAt: { lt: cutoff },
       },

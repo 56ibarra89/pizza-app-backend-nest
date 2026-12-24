@@ -311,9 +311,10 @@ describe('Owner Portal HTTP Contracts, PDF Auth & Read-Only Query Guard', () => 
       ]),
     };
 
-    // Simulamos Heroku en modo consulta normal (SYNC_ROLE=receiver => read_only_query)
+    // Independiente del modo de caja de la máquina que ejecuta las pruebas.
     const configEnv: Record<string, string> = {
       SYNC_ROLE: 'receiver',
+      POS_OPERATIONAL_MODE: 'read_only_query',
       HEROKU_POSTGRES_MAX_MB: '1024',
     };
 
