@@ -3,6 +3,7 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { IUsersRepository } from '../interfaces/users.repository';
@@ -13,6 +14,7 @@ import { DEFAULT_ROLE_PERMISSIONS } from '../../access-control/permission-catalo
 import { PinHasherService } from '../../common/security/pin-hasher.service';
 import { PinAttemptService } from '../../common/security/pin-attempt.service';
 import type { WeekDay } from '@prisma/client';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 @Injectable()
 export class PrismaUsersRepository implements IUsersRepository {
@@ -20,6 +22,7 @@ export class PrismaUsersRepository implements IUsersRepository {
     private readonly prisma: PrismaService,
     private readonly pinHasher: PinHasherService,
     private readonly pinAttempts: PinAttemptService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
   ) {}
 
   async getAll(): Promise<UserEntity[]> {
@@ -251,7 +254,7 @@ export class PrismaUsersRepository implements IUsersRepository {
             'El rol seleccionado está inactivo o no existe',
           );
       }
-      return tx.user.create({
+      const user = await tx.user.create({
         data: {
           username: data.username,
           email: data.email,
@@ -267,6 +270,8 @@ export class PrismaUsersRepository implements IUsersRepository {
         },
         include: { extraDays: true, accessRole: true },
       });
+      await this.syncOutbox?.recordUserById(tx, user.id);
+      return user;
     });
     return this.mapUser(created);
   }
@@ -345,7 +350,7 @@ export class PrismaUsersRepository implements IUsersRepository {
             );
         }
       }
-      return tx.user.update({
+      const user = await tx.user.update({
         where: { id },
         data: {
           username: data.username,
@@ -369,13 +374,18 @@ export class PrismaUsersRepository implements IUsersRepository {
         },
         include: { extraDays: true, accessRole: true },
       });
+      await this.syncOutbox?.recordUserById(tx, id);
+      return user;
     });
 
     return this.mapUser(updated);
   }
 
   async delete(id: string): Promise<void> {
-    await this.prisma.user.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.delete({ where: { id } });
+      await this.syncOutbox?.recordUserDeletion(tx, id);
+    });
   }
 
   private mapUser(u: {

@@ -1,3 +1,5 @@
+import type { UserRole, WeekDay } from '@prisma/client';
+
 export const SYNC_CONTRACT_VERSION = 1;
 
 export type SyncEntityType =
@@ -10,7 +12,9 @@ export type SyncEntityType =
   | 'PRODUCT'
   | 'MESA'
   | 'APP_CONFIG'
-  | 'PROMOTION';
+  | 'PROMOTION'
+  | 'ACCESS_ROLE'
+  | 'USER';
 
 export type SyncOperationType =
   | 'UPSERT'
@@ -342,6 +346,45 @@ export interface PromotionSyncPayloadV1 {
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
+}
+
+/** Se identifica por `code`: los UUID de los roles son propios de cada servidor. */
+export interface AccessRoleSyncPayloadV1 {
+  code: string;
+  deleted?: boolean;
+  name: string;
+  description: string | null;
+  baseRole: UserRole;
+  isSystem: boolean;
+  isActive: boolean;
+  permissionCodes: string[];
+}
+
+/** Sólo viaja en el envío HTTPS; nunca se guarda en SyncOutboxEvent. */
+export interface UserCredentialsSyncV1 {
+  passwordHash: string | null;
+  pinHash: string | null;
+  pinLookup: string | null;
+  pinPepperFingerprint: string | null;
+}
+
+export interface UserSyncPayloadV1 {
+  id: string;
+  deleted?: boolean;
+  username: string;
+  email: string | null;
+  firstName: string;
+  lastName: string;
+  role: UserRole;
+  accessRoleCode: string | null;
+  isActive: boolean;
+  themePreference: string;
+  workDays: WeekDay[];
+  createdAt: string;
+  extraDays: Array<{ date: string; notes: string | null }>;
+  waiterZones: Array<{ day: WeekDay; floor: number }>;
+  kitchenAssignments: Array<{ kitchenId: string; dayOfWeek: WeekDay }>;
+  credentials?: UserCredentialsSyncV1;
 }
 
 export const NON_REPLICATED_APP_CONFIG_IDS = new Set([

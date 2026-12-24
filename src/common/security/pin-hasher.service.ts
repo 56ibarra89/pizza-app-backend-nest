@@ -19,6 +19,11 @@ export class PinHasherService {
     return createPinLookup(pin, this.pepper);
   }
 
+  /** Permite saber si dos servidores comparten PIN_PEPPER sin revelar su valor. */
+  pepperFingerprint(): string {
+    return createPinLookup('pin-pepper-fingerprint:v1', this.pepper);
+  }
+
   hash(pin: string): Promise<string> {
     return hashCredential(pin);
   }

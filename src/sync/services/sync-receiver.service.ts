@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import {
   CashExpenseCategory,
   CertificadoStatus,
@@ -19,6 +25,7 @@ import {
   SyncReceiptOutcome,
   WeekDay,
 } from '@prisma/client';
+import { PinHasherService } from '../../common/security/pin-hasher.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   ReceiveSyncBatchDto,
@@ -28,6 +35,7 @@ import {
 import {
   NON_REPLICATED_APP_CONFIG_IDS,
   SYNC_CONTRACT_VERSION,
+  type AccessRoleSyncPayloadV1,
   type AppConfigSyncPayloadV1,
   type CashExpenseSyncPayloadV1,
   type CategorySyncPayloadV1,
@@ -40,6 +48,7 @@ import {
   type ProductSyncPayloadV1,
   type PromotionSyncPayloadV1,
   type ShiftSyncPayloadV1,
+  type UserSyncPayloadV1,
 } from '../entities/sync-payload.types';
 import {
   advanceCheckpointWatermark,
@@ -90,7 +99,10 @@ function toJsonInput(
 export class SyncReceiverService {
   private readonly logger = new Logger(SyncReceiverService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly pinHasher?: PinHasherService,
+  ) {}
 
   async receiveBatch(
     dto: ReceiveSyncBatchDto,
@@ -224,8 +236,7 @@ export class SyncReceiverService {
               appliedDelta += 1;
             }
           } catch (err: unknown) {
-            const message =
-              err instanceof Error ? err.message : 'Error aplicando evento';
+            const message = this.describeEventError(event.entityType, err);
             this.logger.error(
               `Evento inválido en lote sync [${dto.originId}@g${dto.generation} seq=${event.sequenceNumber} id=${event.eventId}]: ${message}`,
             );
@@ -311,6 +322,18 @@ export class SyncReceiverService {
       },
       { timeout: 60_000 },
     );
+  }
+
+  // Los errores de Prisma pueden incluir los argumentos; en usuarios contienen credenciales.
+  private describeEventError(entityType: string, err: unknown): string {
+    if (entityType === 'USER' && !(err instanceof HttpException)) {
+      const code =
+        err instanceof Prisma.PrismaClientKnownRequestError
+          ? ` (${err.code})`
+          : '';
+      return `No se pudo aplicar el usuario en el servidor destino${code}.`;
+    }
+    return err instanceof Error ? err.message : 'Error aplicando evento';
   }
 
   private async shouldApplyEntityVersion(
@@ -474,6 +497,22 @@ export class SyncReceiverService {
               tx,
               event.entityId,
               event.payload as unknown as PromotionSyncPayloadV1,
+              { originId, generation, sequenceNumber: seqBig, versionAt },
+            );
+            break;
+          case 'ACCESS_ROLE':
+            await this.applyAccessRole(
+              tx,
+              event.operation,
+              event.payload as unknown as AccessRoleSyncPayloadV1,
+              { originId, generation, sequenceNumber: seqBig, versionAt },
+            );
+            break;
+          case 'USER':
+            await this.applyUser(
+              tx,
+              event.operation,
+              event.payload as unknown as UserSyncPayloadV1,
               { originId, generation, sequenceNumber: seqBig, versionAt },
             );
             break;
@@ -1858,5 +1897,291 @@ export class SyncReceiverService {
       entityId,
       ...meta,
     });
+  }
+
+  private async applyAccessRole(
+    tx: Prisma.TransactionClient,
+    operation: string,
+    payload: AccessRoleSyncPayloadV1,
+    meta: {
+      originId: string;
+      generation: number;
+      sequenceNumber: bigint;
+      versionAt: Date;
+    },
+  ): Promise<void> {
+    if (!payload?.code) {
+      throw new BadRequestException('AccessRole payload sin code');
+    }
+    const existing = await tx.accessRole.findUnique({
+      where: { code: payload.code },
+      include: {
+        permissions: { select: { permission: { select: { code: true } } } },
+        _count: { select: { users: true } },
+      },
+    });
+
+    if (operation === 'DELETE' || payload.deleted) {
+      if (existing?.isSystem) {
+        throw new BadRequestException(
+          `El rol del sistema "${payload.code}" no puede eliminarse.`,
+        );
+      }
+      if (existing && existing._count.users > 0) {
+        throw new BadRequestException(
+          `El rol "${payload.code}" todavía tiene usuarios asignados en el destino.`,
+        );
+      }
+      await tx.accessRole.deleteMany({ where: { code: payload.code } });
+    } else {
+      const permissionCodes = [...new Set(payload.permissionCodes ?? [])];
+      const permissions = await tx.permission.findMany({
+        where: { code: { in: permissionCodes } },
+        select: { id: true, code: true },
+      });
+      if (permissions.length !== permissionCodes.length) {
+        const known = new Set(permissions.map((item) => item.code));
+        throw new BadRequestException(
+          `El rol "${payload.code}" usa permisos que este servidor no conoce: ${permissionCodes
+            .filter((code) => !known.has(code))
+            .join(', ')}.`,
+        );
+      }
+      const common = {
+        name: payload.name,
+        description: payload.description,
+        baseRole: payload.baseRole,
+        isSystem: Boolean(payload.isSystem),
+        isActive: Boolean(payload.isActive),
+      };
+      const role = await tx.accessRole.upsert({
+        where: { code: payload.code },
+        create: { code: payload.code, ...common },
+        update: common,
+        select: { id: true },
+      });
+
+      const current = new Set(
+        existing?.permissions.map((entry) => entry.permission.code) ?? [],
+      );
+      const permissionsChanged =
+        current.size !== permissionCodes.length ||
+        permissionCodes.some((code) => !current.has(code));
+      if (permissionsChanged) {
+        await tx.rolePermission.deleteMany({ where: { roleId: role.id } });
+        await tx.rolePermission.createMany({
+          data: permissions.map((item) => ({
+            roleId: role.id,
+            permissionId: item.id,
+          })),
+        });
+      }
+      if (
+        existing &&
+        (permissionsChanged || existing.isActive !== common.isActive)
+      ) {
+        await tx.user.updateMany({
+          where: { accessRoleId: role.id },
+          data: { tokenVersion: { increment: 1 } },
+        });
+      }
+    }
+    await this.recordEntityVersion(tx, {
+      entityType: 'ACCESS_ROLE',
+      entityId: payload.code,
+      ...meta,
+    });
+  }
+
+  private async applyUser(
+    tx: Prisma.TransactionClient,
+    operation: string,
+    payload: UserSyncPayloadV1,
+    meta: {
+      originId: string;
+      generation: number;
+      sequenceNumber: bigint;
+      versionAt: Date;
+    },
+  ): Promise<void> {
+    if (!payload?.id) {
+      throw new BadRequestException('User payload sin id');
+    }
+    if (operation === 'DELETE' || payload.deleted) {
+      await tx.user.deleteMany({ where: { id: payload.id } });
+    } else {
+      await this.upsertUser(tx, payload);
+    }
+    await this.recordEntityVersion(tx, {
+      entityType: 'USER',
+      entityId: payload.id,
+      ...meta,
+    });
+  }
+
+  private async upsertUser(
+    tx: Prisma.TransactionClient,
+    payload: UserSyncPayloadV1,
+  ): Promise<void> {
+    if (!payload.username) {
+      throw new BadRequestException('User payload sin username');
+    }
+    const accessRole = payload.accessRoleCode
+      ? await tx.accessRole.findUnique({
+          where: { code: payload.accessRoleCode },
+          select: { id: true },
+        })
+      : null;
+    if (payload.accessRoleCode && !accessRole) {
+      throw new BadRequestException(
+        `El rol "${payload.accessRoleCode}" del usuario no existe en el destino.`,
+      );
+    }
+
+    const existing = await tx.user.findUnique({ where: { id: payload.id } });
+    const credentials = this.resolveReplicableCredentials(payload);
+    await this.releaseUserUniqueValues(tx, payload, credentials.pinLookup);
+
+    const common = {
+      username: payload.username,
+      email: payload.email,
+      firstName: payload.firstName,
+      lastName: payload.lastName,
+      role: payload.role,
+      accessRoleId: accessRole?.id ?? null,
+      isActive: Boolean(payload.isActive),
+      themePreference: payload.themePreference,
+      workDays: payload.workDays ?? [],
+      ...credentials,
+    };
+    const invalidatesSessions =
+      existing !== null &&
+      (existing.role !== common.role ||
+        existing.accessRoleId !== common.accessRoleId ||
+        existing.isActive !== common.isActive ||
+        (credentials.passwordHash !== undefined &&
+          credentials.passwordHash !== existing.passwordHash) ||
+        (credentials.pinHash !== undefined &&
+          credentials.pinHash !== existing.pinHash));
+
+    await tx.user.upsert({
+      where: { id: payload.id },
+      create: {
+        id: payload.id,
+        createdAt: reqDate(payload.createdAt, 'user.createdAt'),
+        ...common,
+      },
+      update: {
+        ...common,
+        ...(invalidatesSessions ? { tokenVersion: { increment: 1 } } : {}),
+      },
+    });
+
+    const userId = payload.id;
+    await tx.userExtraDay.deleteMany({ where: { userId } });
+    if (payload.extraDays?.length) {
+      await tx.userExtraDay.createMany({
+        data: payload.extraDays.map((extra) => ({
+          userId,
+          date: reqDate(extra.date, 'user.extraDays.date'),
+          notes: extra.notes,
+        })),
+      });
+    }
+    await tx.waiterZoneAssignment.deleteMany({ where: { userId } });
+    if (payload.waiterZones?.length) {
+      await tx.waiterZoneAssignment.createMany({
+        data: payload.waiterZones.map((zone) => ({
+          userId,
+          day: zone.day,
+          floor: zone.floor,
+        })),
+      });
+    }
+    await tx.cookKitchenAssignment.deleteMany({ where: { userId } });
+    if (payload.kitchenAssignments?.length) {
+      const kitchens = await tx.kitchen.findMany({
+        where: {
+          id: { in: payload.kitchenAssignments.map((item) => item.kitchenId) },
+        },
+        select: { id: true },
+      });
+      const known = new Set(kitchens.map((kitchen) => kitchen.id));
+      await tx.cookKitchenAssignment.createMany({
+        data: payload.kitchenAssignments
+          .filter((item) => known.has(item.kitchenId))
+          .map((item) => ({
+            userId,
+            kitchenId: item.kitchenId,
+            dayOfWeek: item.dayOfWeek,
+          })),
+      });
+    }
+  }
+
+  /**
+   * Una credencial ausente en el origen no borra la del destino. El PIN sólo se replica
+   * si ambos servidores comparten PIN_PEPPER: con otra clave nunca podría encontrarse.
+   */
+  private resolveReplicableCredentials(payload: UserSyncPayloadV1): {
+    passwordHash?: string;
+    pinHash?: string;
+    pinLookup?: string;
+  } {
+    const incoming = payload.credentials;
+    if (!incoming) return {};
+    const hasPin = Boolean(incoming.pinHash && incoming.pinLookup);
+    const samePepper =
+      Boolean(incoming.pinPepperFingerprint) &&
+      incoming.pinPepperFingerprint === this.pinHasher?.pepperFingerprint();
+    if (hasPin && !samePepper) {
+      this.logger.warn(
+        `PIN del usuario ${payload.id} no replicado: PIN_PEPPER es distinto en cada servidor.`,
+      );
+    }
+    return {
+      ...(incoming.passwordHash ? { passwordHash: incoming.passwordHash } : {}),
+      ...(hasPin && samePepper
+        ? {
+            pinHash: incoming.pinHash as string,
+            pinLookup: incoming.pinLookup as string,
+          }
+        : {}),
+    };
+  }
+
+  /** Libera usuario, correo o PIN ocupados por otra cuenta del destino; prevalece el origen. */
+  private async releaseUserUniqueValues(
+    tx: Prisma.TransactionClient,
+    payload: UserSyncPayloadV1,
+    pinLookup?: string,
+  ): Promise<void> {
+    const other = { not: payload.id };
+    const sameUsername = await tx.user.findFirst({
+      where: { username: payload.username, id: other },
+      select: { id: true },
+    });
+    if (sameUsername) {
+      await tx.user.update({
+        where: { id: sameUsername.id },
+        data: {
+          username: `${payload.username}__old_${sameUsername.id.slice(0, 6)}`,
+          isActive: false,
+          tokenVersion: { increment: 1 },
+        },
+      });
+    }
+    if (payload.email) {
+      await tx.user.updateMany({
+        where: { email: payload.email, id: other },
+        data: { email: null },
+      });
+    }
+    if (pinLookup) {
+      await tx.user.updateMany({
+        where: { pinLookup, id: other },
+        data: { pinHash: null, pinLookup: null },
+      });
+    }
   }
 }

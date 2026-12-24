@@ -162,6 +162,7 @@ export class KitchensService {
           data: validAssignments,
         });
       }
+      await this.syncOutbox?.recordUserById(tx, userId);
 
       return { success: true };
     };

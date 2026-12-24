@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { SyncOutboxStatus } from '@prisma/client';
+import { PinHasherService } from '../../common/security/pin-hasher.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import type {
   ReceiveSyncBatchDto,
@@ -11,6 +12,7 @@ import {
   SYNC_CONTRACT_VERSION,
   type SyncEntityType,
   type SyncOperationType,
+  type UserCredentialsSyncV1,
 } from '../entities/sync-payload.types';
 import { SyncConfigService } from './sync-config.service';
 import { WriteAuthorityService } from './write-authority.service';
@@ -81,6 +83,7 @@ export class SyncSenderService {
     private readonly prisma: PrismaService,
     private readonly syncConfig: SyncConfigService,
     @Optional() private readonly writeAuthority?: WriteAuthorityService,
+    @Optional() private readonly pinHasher?: PinHasherService,
   ) {}
 
   setTransportForTesting(customTransport: SyncBatchTransport): void {
@@ -358,7 +361,38 @@ export class SyncSenderService {
       });
     }
 
+    await this.attachUserCredentials(envelopes);
     return envelopes;
+  }
+
+  /**
+   * Las credenciales cifradas se leen al enviar y no se guardan en la cola, para que no
+   * queden copias en SyncOutboxEvent ni en la Bandeja de Conciliación.
+   */
+  private async attachUserCredentials(
+    envelopes: SyncEventEnvelopeDto[],
+  ): Promise<void> {
+    const targets = envelopes.filter(
+      (event) => event.entityType === 'USER' && event.operation !== 'DELETE',
+    );
+    if (targets.length === 0) return;
+
+    const users = await this.prisma.user.findMany({
+      where: { id: { in: targets.map((event) => event.entityId) } },
+      select: { id: true, passwordHash: true, pinHash: true, pinLookup: true },
+    });
+    const byId = new Map(users.map((user) => [user.id, user]));
+    for (const event of targets) {
+      const user = byId.get(event.entityId);
+      if (!user) continue;
+      const credentials: UserCredentialsSyncV1 = {
+        passwordHash: user.passwordHash,
+        pinHash: user.pinHash,
+        pinLookup: user.pinLookup,
+        pinPepperFingerprint: this.pinHasher?.pepperFingerprint() ?? null,
+      };
+      event.payload = { ...event.payload, credentials };
+    }
   }
 
   async pruneConfirmedEvents(now = new Date()): Promise<number> {

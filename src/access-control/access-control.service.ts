@@ -8,7 +8,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { LogLevel, UserRole } from '@prisma/client';
+import { LogLevel, UserRole, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { AuthenticatedUser } from '../common/interfaces/authenticated-user.interface';
 import type { CreateAccessRoleDto } from './dto/create-access-role.dto';
@@ -23,6 +23,7 @@ import {
 } from './permission-catalog';
 import { fromDbRole, toDbRole } from '../users/mappers/user-role.mapper';
 import { SECURITY_SOCKETS_REVALIDATE_EVENT, UserRoleDto } from '../common';
+import { SyncOutboxWriterService } from '../sync/services/sync-outbox-writer.service';
 
 const ACCESS_CONTROL_BASELINE_V2_KEY = 'access_control_baseline_v2';
 const BASELINE_V2_ROLE_BACKFILL: Partial<
@@ -40,6 +41,7 @@ export class AccessControlService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
   ) {}
 
   async onModuleInit() {
@@ -206,22 +208,26 @@ export class AccessControlService implements OnModuleInit {
     const baseRole = toDbRole(dto.baseRole);
     this.assertPermissionsAllowedForBaseRole(baseRole, permissionCodes);
     const code = await this.uniqueCode(dto.name);
-    const role = await this.prisma.accessRole.create({
-      data: {
-        code,
-        name: dto.name,
-        description: dto.description,
-        baseRole,
-        permissions: {
-          create: permissionCodes.map((permissionCode) => ({
-            permission: { connect: { code: permissionCode } },
-          })),
+    const role = await this.runWithSync(async (tx) => {
+      const created = await tx.accessRole.create({
+        data: {
+          code,
+          name: dto.name,
+          description: dto.description,
+          baseRole,
+          permissions: {
+            create: permissionCodes.map((permissionCode) => ({
+              permission: { connect: { code: permissionCode } },
+            })),
+          },
         },
-      },
-      include: {
-        permissions: { include: { permission: true } },
-        _count: { select: { users: true } },
-      },
+        include: {
+          permissions: { include: { permission: true } },
+          _count: { select: { users: true } },
+        },
+      });
+      await this.syncOutbox?.recordAccessRoleById(tx, created.id);
+      return created;
     });
     await this.audit(actor, 'ACCESS_ROLE_CREATED', {
       after: this.mapRole(role),
@@ -294,6 +300,7 @@ export class AccessControlService implements OnModuleInit {
           data: { tokenVersion: { increment: 1 } },
         });
       }
+      await this.syncOutbox?.recordAccessRoleById(tx, id);
     });
 
     const after = await this.getRole(id);
@@ -320,7 +327,10 @@ export class AccessControlService implements OnModuleInit {
         'Reasigna los usuarios de este rol antes de eliminarlo.',
       );
     }
-    await this.prisma.accessRole.delete({ where: { id } });
+    await this.runWithSync(async (tx) => {
+      await tx.accessRole.delete({ where: { id } });
+      await this.syncOutbox?.recordAccessRoleDeletion(tx, role.code);
+    });
     await this.audit(actor, 'ACCESS_ROLE_DELETED', { role });
     return { success: true };
   }
@@ -373,7 +383,7 @@ export class AccessControlService implements OnModuleInit {
           );
         }
       }
-      return tx.user.update({
+      const updated = await tx.user.update({
         where: { id: userId },
         data: {
           accessRoleId: role.id,
@@ -381,6 +391,8 @@ export class AccessControlService implements OnModuleInit {
           tokenVersion: { increment: 1 },
         },
       });
+      await this.syncOutbox?.recordUserById(tx, userId);
+      return updated;
     });
     if (actor) {
       await this.audit(actor, 'USER_ACCESS_ROLE_ASSIGNED', {
@@ -417,6 +429,14 @@ export class AccessControlService implements OnModuleInit {
           : []
         : [...(DEFAULT_ROLE_PERMISSIONS[mappedRole] ?? [])],
     };
+  }
+
+  private runWithSync<T>(
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return this.syncOutbox?.isTransactionalOutboxActive(this.prisma)
+      ? this.prisma.$transaction(work)
+      : work(this.prisma);
   }
 
   private async assertPermissionCodes(codes: string[]) {

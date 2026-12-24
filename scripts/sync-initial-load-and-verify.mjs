@@ -324,6 +324,8 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
     async (tx) => {
       const [
         kitchens,
+        accessRoles,
+        users,
         categories,
         products,
         mesas,
@@ -338,6 +340,31 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
         orders,
       ] = await Promise.all([
         tx.kitchen.findMany({ orderBy: { createdAt: "asc" } }),
+        tx.accessRole.findMany({
+          include: { permissions: { include: { permission: true } } },
+          orderBy: { code: "asc" },
+        }),
+        // Sin passwordHash ni PIN: el emisor los agrega al enviar, no se guardan en la cola
+        tx.user.findMany({
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            isActive: true,
+            themePreference: true,
+            workDays: true,
+            createdAt: true,
+            updatedAt: true,
+            accessRole: { select: { code: true } },
+            extraDays: { select: { date: true, notes: true } },
+            waiterZoneAssignments: { select: { day: true, floor: true } },
+            kitchenAssignments: { select: { kitchenId: true, dayOfWeek: true } },
+          },
+          orderBy: { username: "asc" },
+        }),
         tx.category.findMany({
           include: {
             extras: {
@@ -434,6 +461,62 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
             isActive: k.isActive,
             createdAt: k.createdAt.toISOString(),
             updatedAt: k.updatedAt.toISOString(),
+          },
+        });
+      }
+
+      for (const role of accessRoles) {
+        outboxRows.push({
+          id: buildDeterministicInitialEventId(originId, generation, "ACCESS_ROLE", role.code, role.updatedAt),
+          originId,
+          generation,
+          schemaVersion: 1,
+          entityType: "ACCESS_ROLE",
+          entityId: role.code,
+          operation: "UPSERT",
+          entityVersionAt: role.updatedAt,
+          businessDate: toManaguaBusinessDate(role.updatedAt),
+          payload: {
+            code: role.code,
+            name: role.name,
+            description: role.description,
+            baseRole: role.baseRole,
+            isSystem: role.isSystem,
+            isActive: role.isActive,
+            permissionCodes: role.permissions.map((entry) => entry.permission.code),
+          },
+        });
+      }
+
+      for (const user of users) {
+        outboxRows.push({
+          id: buildDeterministicInitialEventId(originId, generation, "USER", user.id, user.updatedAt),
+          originId,
+          generation,
+          schemaVersion: 1,
+          entityType: "USER",
+          entityId: user.id,
+          operation: "UPSERT",
+          entityVersionAt: user.updatedAt,
+          businessDate: toManaguaBusinessDate(user.updatedAt),
+          payload: {
+            id: user.id,
+            username: user.username,
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+            role: user.role,
+            accessRoleCode: user.accessRole?.code ?? null,
+            isActive: user.isActive,
+            themePreference: user.themePreference,
+            workDays: user.workDays,
+            createdAt: user.createdAt.toISOString(),
+            extraDays: user.extraDays.map((extra) => ({
+              date: extra.date.toISOString(),
+              notes: extra.notes,
+            })),
+            waiterZones: user.waiterZoneAssignments,
+            kitchenAssignments: user.kitchenAssignments,
           },
         });
       }
@@ -949,6 +1032,8 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
       return {
         scanned: {
           kitchens: kitchens.length,
+          accessRoles: accessRoles.length,
+          users: users.length,
           categories: categories.length,
           products: products.length,
           mesas: mesas.length,
@@ -1071,7 +1156,7 @@ async function main() {
         `Ventana desde: ${sinceDate.toISOString()} (${months} meses) | Origen: ${originId}@g${generation}`,
       );
       console.log(
-        `Escaneados -> Correlativos: ${result.scanned.correlativos}, Turnos: ${result.scanned.shifts}, Gastos: ${result.scanned.expenses}, Pedidos: ${result.scanned.orders}`,
+        `Escaneados -> Correlativos: ${result.scanned.correlativos}, Turnos: ${result.scanned.shifts}, Gastos: ${result.scanned.expenses}, Pedidos: ${result.scanned.orders}, Usuarios: ${result.scanned.users}, Roles: ${result.scanned.accessRoles}`,
       );
       console.log(`Eventos nuevos insertados en cola: ${result.enqueuedCount}`);
     } finally {

@@ -36,6 +36,7 @@ import {
 } from '../../common';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { getBusinessDayBounds } from '../../common/time/business-time.util';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 interface PasswordResetJwtPayload {
   sub: string;
@@ -109,6 +110,7 @@ export class UsersService {
     private readonly authAttempts: PinAttemptService,
     private readonly accessControl: AccessControlService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
   ) {}
 
   private emitSocketRevalidation(
@@ -710,26 +712,28 @@ export class UsersService {
       const userId = payload.sub;
 
       const hashedPassword = await this.hasher.hash(newPassword);
-      const consumed = await this.prisma.user.updateMany({
-        where: {
-          id: userId,
-          isActive: true,
-          tokenVersion: payload.tokenVersion,
-        },
-        data: {
-          passwordHash: hashedPassword,
-          tokenVersion: { increment: 1 },
-          failedLoginAttempts: 0,
-          lockoutLevel: 0,
-          lockedUntil: null,
-          passwordResetRequestedAt: null,
-        },
+      await this.runWithUserSync(userId, async (tx) => {
+        const consumed = await tx.user.updateMany({
+          where: {
+            id: userId,
+            isActive: true,
+            tokenVersion: payload.tokenVersion,
+          },
+          data: {
+            passwordHash: hashedPassword,
+            tokenVersion: { increment: 1 },
+            failedLoginAttempts: 0,
+            lockoutLevel: 0,
+            lockedUntil: null,
+            passwordResetRequestedAt: null,
+          },
+        });
+        if (consumed.count !== 1) {
+          throw new UnauthorizedException(
+            'El enlace de restablecimiento ya fue utilizado o dejó de ser válido.',
+          );
+        }
       });
-      if (consumed.count !== 1) {
-        throw new UnauthorizedException(
-          'El enlace de restablecimiento ya fue utilizado o dejó de ser válido.',
-        );
-      }
 
       this.emitSocketRevalidation({ userId });
       void this.notifyPasswordChanged(userId);
@@ -796,22 +800,24 @@ export class UsersService {
     const user = await this.repo.findById(userId);
     if (!user) throw new NotFoundException('User not found');
 
-    await this.prisma.userExtraDay.upsert({
-      where: {
-        userId_date: {
+    await this.runWithUserSync(userId, (tx) =>
+      tx.userExtraDay.upsert({
+        where: {
+          userId_date: {
+            userId,
+            date: parsedDate,
+          },
+        },
+        create: {
           userId,
           date: parsedDate,
+          notes,
         },
-      },
-      create: {
-        userId,
-        date: parsedDate,
-        notes,
-      },
-      update: {
-        notes,
-      },
-    });
+        update: {
+          notes,
+        },
+      }),
+    );
 
     return { success: true };
   }
@@ -831,14 +837,16 @@ export class UsersService {
     }
 
     try {
-      await this.prisma.userExtraDay.delete({
-        where: {
-          userId_date: {
-            userId,
-            date: parsedDate,
+      await this.runWithUserSync(userId, (tx) =>
+        tx.userExtraDay.delete({
+          where: {
+            userId_date: {
+              userId,
+              date: parsedDate,
+            },
           },
-        },
-      });
+        }),
+      );
     } catch (error) {
       if (
         !(
@@ -930,8 +938,23 @@ export class UsersService {
           })),
         });
       }
+      await this.syncOutbox?.recordUserById(tx, userId);
     });
     return { success: true };
+  }
+
+  private async runWithUserSync(
+    userId: string,
+    work: (tx: Prisma.TransactionClient) => Promise<unknown>,
+  ): Promise<void> {
+    if (!this.syncOutbox?.isTransactionalOutboxActive(this.prisma)) {
+      await work(this.prisma);
+      return;
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await work(tx);
+      await this.syncOutbox?.recordUserById(tx, userId);
+    });
   }
 
   private async auditAccessChange(

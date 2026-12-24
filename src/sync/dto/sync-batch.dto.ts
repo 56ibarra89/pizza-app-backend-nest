@@ -51,6 +51,8 @@ export class SyncEventEnvelopeDto {
     'MESA',
     'APP_CONFIG',
     'PROMOTION',
+    'ACCESS_ROLE',
+    'USER',
   ])
   entityType!: SyncEntityType;
 

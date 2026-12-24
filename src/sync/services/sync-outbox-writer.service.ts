@@ -4,6 +4,7 @@ import { getBusinessDateParts } from '../../common/time/business-time.util';
 import {
   NON_REPLICATED_APP_CONFIG_IDS,
   SYNC_CONTRACT_VERSION,
+  type AccessRoleSyncPayloadV1,
   type AppConfigSyncPayloadV1,
   type CashExpenseSyncPayloadV1,
   type CategorySyncPayloadV1,
@@ -17,6 +18,7 @@ import {
   type ShiftSyncPayloadV1,
   type SyncEntityType,
   type SyncOperationType,
+  type UserSyncPayloadV1,
 } from '../entities/sync-payload.types';
 import { SyncConfigService } from './sync-config.service';
 import { WriteAuthorityService } from './write-authority.service';
@@ -87,6 +89,13 @@ export class SyncOutboxWriterService {
         (catalog || !this.syncConfig.isCatalogOnly()) &&
         typeof tx.syncOutboxEvent?.create === 'function',
     );
+  }
+
+  // Usuarios y roles se administran sólo en el servidor local y viajan hacia la nube.
+  private canRecordAccounts(
+    tx: OutboxCapableClient | undefined,
+  ): tx is Prisma.TransactionClient {
+    return this.canRecord(tx) && this.syncConfig.getRole() === 'sender';
   }
 
   private async enqueue(
@@ -930,6 +939,136 @@ export class SyncOutboxWriterService {
       entityVersionAt: updatedAt,
       businessDateRef: updatedAt,
       payload,
+    });
+  }
+
+  // La versión es la hora del cambio: días extra, zonas y cocinas no modifican User.updatedAt.
+  async recordUserById(
+    tx: OutboxCapableClient | undefined,
+    userId: string,
+  ): Promise<void> {
+    if (
+      !this.canRecordAccounts(tx) ||
+      typeof tx.user?.findUnique !== 'function'
+    ) {
+      return;
+    }
+    const row = await tx.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        firstName: true,
+        lastName: true,
+        role: true,
+        isActive: true,
+        themePreference: true,
+        workDays: true,
+        createdAt: true,
+        accessRole: { select: { code: true } },
+        extraDays: { select: { date: true, notes: true } },
+        waiterZoneAssignments: { select: { day: true, floor: true } },
+        kitchenAssignments: { select: { kitchenId: true, dayOfWeek: true } },
+      },
+    });
+    if (!row) return;
+    const changedAt = new Date();
+    const payload: UserSyncPayloadV1 = {
+      id: row.id,
+      username: row.username,
+      email: row.email,
+      firstName: row.firstName,
+      lastName: row.lastName,
+      role: row.role,
+      accessRoleCode: row.accessRole?.code ?? null,
+      isActive: row.isActive,
+      themePreference: row.themePreference,
+      workDays: row.workDays,
+      createdAt: row.createdAt.toISOString(),
+      extraDays: row.extraDays.map((extra) => ({
+        date: extra.date.toISOString(),
+        notes: extra.notes,
+      })),
+      waiterZones: row.waiterZoneAssignments,
+      kitchenAssignments: row.kitchenAssignments,
+    };
+    await this.enqueue(tx, {
+      entityType: 'USER',
+      entityId: row.id,
+      operation: 'UPSERT',
+      entityVersionAt: changedAt,
+      businessDateRef: changedAt,
+      payload,
+    });
+  }
+
+  async recordUserDeletion(
+    tx: OutboxCapableClient | undefined,
+    userId: string,
+  ): Promise<void> {
+    if (!this.canRecordAccounts(tx)) return;
+    const deletedAt = new Date();
+    await this.enqueue(tx, {
+      entityType: 'USER',
+      entityId: userId,
+      operation: 'DELETE',
+      entityVersionAt: deletedAt,
+      businessDateRef: deletedAt,
+      payload: { id: userId, deleted: true },
+    });
+  }
+
+  async recordAccessRoleById(
+    tx: OutboxCapableClient | undefined,
+    accessRoleId: string,
+  ): Promise<void> {
+    if (
+      !this.canRecordAccounts(tx) ||
+      typeof tx.accessRole?.findUnique !== 'function'
+    ) {
+      return;
+    }
+    const row = await tx.accessRole.findUnique({
+      where: { id: accessRoleId },
+      include: {
+        permissions: { select: { permission: { select: { code: true } } } },
+      },
+    });
+    if (!row) return;
+    const changedAt = new Date();
+    const payload: AccessRoleSyncPayloadV1 = {
+      code: row.code,
+      name: row.name,
+      description: row.description,
+      baseRole: row.baseRole,
+      isSystem: row.isSystem,
+      isActive: row.isActive,
+      permissionCodes: row.permissions.map((entry) => entry.permission.code),
+    };
+    await this.enqueue(tx, {
+      entityType: 'ACCESS_ROLE',
+      entityId: row.code,
+      operation: 'UPSERT',
+      entityVersionAt: changedAt,
+      businessDateRef: changedAt,
+      payload,
+    });
+  }
+
+  async recordAccessRoleDeletion(
+    tx: OutboxCapableClient | undefined,
+    code: string,
+  ): Promise<void> {
+    if (!this.canRecordAccounts(tx)) return;
+    const deletedAt = new Date();
+    await this.enqueue(tx, {
+      entityType: 'ACCESS_ROLE',
+      entityId: code,
+      operation: 'DELETE',
+      entityVersionAt: deletedAt,
+      businessDateRef: deletedAt,
+      payload: { code, deleted: true },
     });
   }
 }
