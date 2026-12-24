@@ -32,6 +32,7 @@
     "db:setup": "prisma migrate deploy && prisma db seed"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1197.0",
     "@nestjs-modules/mailer": "^3.0.2",
     "@nestjs/common": "^11.2.7",
     "@nestjs/config": "^4.0.2",

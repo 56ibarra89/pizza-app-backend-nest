@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   ProductPhotoRepository,
+  type PendingPhoto,
   type ProductPhoto,
 } from '../interfaces/product-photo.repository';
 
@@ -9,6 +11,54 @@ import {
 export class PrismaProductPhotoRepository extends ProductPhotoRepository {
   constructor(private readonly prisma: PrismaService) {
     super();
+  }
+
+  private ready(now: Date) {
+    return {
+      nextAttemptAt: { lte: now },
+      OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+    };
+  }
+
+  pending() {
+    return this.prisma.productPhotoSync.findMany({
+      where: this.ready(new Date()),
+      orderBy: { nextAttemptAt: 'asc' },
+      take: 10,
+    });
+  }
+
+  async claim({ productId, revision }: PendingPhoto) {
+    const now = Date.now();
+    const result = await this.prisma.productPhotoSync.updateMany({
+      where: { productId, revision, ...this.ready(new Date(now)) },
+      data: { leaseUntil: new Date(now + 30_000) },
+    });
+    return result.count === 1;
+  }
+
+  async finish({ productId, revision }: PendingPhoto, retryAt?: Date) {
+    // Una edición durante la subida pertenece a otra revisión.
+    const where = { productId, revision };
+    if (retryAt) {
+      await this.prisma.productPhotoSync.updateMany({
+        where,
+        data: {
+          attempts: { increment: 1 },
+          nextAttemptAt: retryAt,
+          leaseUntil: null,
+        },
+      });
+    } else {
+      await this.prisma.productPhotoSync.deleteMany({ where });
+    }
+  }
+
+  async productExists(productId: string) {
+    return !!(await this.prisma.product.findFirst({
+      where: { id: productId, deletedAt: null, category: { deletedAt: null } },
+      select: { id: true },
+    }));
   }
 
   async findVersion(productId: string) {
@@ -50,7 +100,21 @@ export class PrismaProductPhotoRepository extends ProductPhotoRepository {
         });
       } else if (previous) {
         await tx.productPhoto.delete({ where: { productId } });
+      } else {
+        return null;
       }
+      // La versión y su publicación se confirman juntas, incluso sin internet.
+      const version = photo?.version ?? null;
+      await tx.productPhotoSync.upsert({
+        where: { productId },
+        create: { productId, version },
+        update: {
+          revision: randomUUID(),
+          version,
+          attempts: 0,
+          nextAttemptAt: new Date(),
+        },
+      });
       return previous?.version ?? null;
     });
   }

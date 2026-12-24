@@ -4,6 +4,8 @@ import { ProductPhotoController } from './controllers/product-photo.controller';
 import { ProductPhotoRepository } from './interfaces/product-photo.repository';
 import { PrismaProductPhotoRepository } from './repositories/prisma-product-photo.repository';
 import { LocalProductPhotoStore } from './services/local-product-photo.store';
+import { R2ProductPhotoStore } from './services/r2-product-photo.store';
+import { ProductPhotoSyncService } from './services/product-photo-sync.service';
 import { ProductPhotoService } from './services/product-photo.service';
 import { ProductsService } from './services/products.service';
 import { PRODUCTS_REPOSITORY } from './interfaces/products.repository';
@@ -15,6 +17,8 @@ import { PrismaProductsRepository } from './repositories/prisma-products.reposit
     ProductsService,
     ProductPhotoService,
     LocalProductPhotoStore,
+    R2ProductPhotoStore,
+    ProductPhotoSyncService,
     { provide: ProductPhotoRepository, useClass: PrismaProductPhotoRepository },
     {
       provide: PRODUCTS_REPOSITORY,

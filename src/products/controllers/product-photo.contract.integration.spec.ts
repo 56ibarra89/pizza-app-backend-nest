@@ -18,6 +18,7 @@ import {
 } from '../interfaces/product-photo.repository';
 import { LocalProductPhotoStore } from '../services/local-product-photo.store';
 import { ProductPhotoService } from '../services/product-photo.service';
+import { R2ProductPhotoStore } from '../services/r2-product-photo.store';
 import { ProductPhotoController } from './product-photo.controller';
 
 describe('Fotografías locales de productos (HTTP)', () => {
@@ -27,7 +28,9 @@ describe('Fotografías locales de productos (HTTP)', () => {
   const reader = { role: 'cajero', permissions: 'products.read' };
   const sync = { getRole: () => 'sender', getOperationalMode: () => 'local' };
   let version: string | null = null;
+  const remote = { reader: false, read: jest.fn() };
   const repo = {
+    productExists: async (productId: string) => productId === id,
     findVersion: async () => version,
     replace: jest.fn(async (productId: string, photo: ProductPhoto | null) => {
       if (productId !== id) throw new NotFoundException();
@@ -56,6 +59,7 @@ describe('Fotografías locales de productos (HTTP)', () => {
       providers: [
         RolesGuard,
         ProductPhotoService,
+        { provide: R2ProductPhotoStore, useValue: remote },
         LocalProductPhotoStore,
         {
           provide: ConfigService,
@@ -115,6 +119,27 @@ describe('Fotografías locales de productos (HTTP)', () => {
     jest.spyOn(sync, 'getRole').mockReturnValue('sender');
     jest.spyOn(sync, 'getOperationalMode').mockReturnValue('contingency');
     await api().delete(route).set(admin).expect(403);
+  });
+
+  it('en la nube solo permite lectura autorizada de productos existentes', async () => {
+    const webp = await sharp(jpeg).webp().toBuffer();
+    remote.reader = true;
+    remote.read.mockResolvedValue(webp);
+    try {
+      await api().get(route).expect(403);
+      await api()
+        .get(route.replace(id, '00000000-0000-4000-8000-000000000099'))
+        .set(reader)
+        .expect(404);
+      expect(remote.read).not.toHaveBeenCalled();
+      const res = await api().get(route).set(reader).expect(200);
+      expect(res.body).toEqual(webp);
+      expect(res.headers['content-type']).toMatch(/image\/webp/);
+      await upload().attach('file', jpeg, 'foto.jpg').expect(403);
+      await api().delete(route).set(admin).expect(403);
+    } finally {
+      remote.reader = false;
+    }
   });
 
   it('convierte, sustituye sin conservar el original y permite retirar la foto dos veces', async () => {

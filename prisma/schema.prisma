@@ -734,6 +734,18 @@ model ProductPhoto {
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
 }
 
+// Un solo trabajo por producto. Una versión nula retira la copia de R2.
+model ProductPhotoSync {
+  productId     String   @id
+  revision      String   @default(uuid()) @db.Uuid
+  version       String?  @db.Uuid
+  attempts      Int      @default(0)
+  nextAttemptAt DateTime @default(now())
+  leaseUntil    DateTime?
+
+  @@index([nextAttemptAt])
+}
+
 model ProductPrice {
   id        String  @id @default(uuid())
   productId String

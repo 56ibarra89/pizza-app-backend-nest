@@ -7,6 +7,7 @@ import {
 import { SyncConfigService } from '../../sync/services/sync-config.service';
 import { ProductPhotoRepository } from '../interfaces/product-photo.repository';
 import { LocalProductPhotoStore } from './local-product-photo.store';
+import { R2ProductPhotoStore } from './r2-product-photo.store';
 
 @Injectable()
 export class ProductPhotoService {
@@ -14,21 +15,29 @@ export class ProductPhotoService {
     private readonly photos: ProductPhotoRepository,
     private readonly store: LocalProductPhotoStore,
     private readonly sync: SyncConfigService,
+    private readonly remote: R2ProductPhotoStore,
   ) {}
 
   private assertLocal() {
     if (
       process.env.DYNO ||
+      this.remote.reader ||
       this.sync.getRole() === 'receiver' ||
       this.sync.getOperationalMode() !== 'local'
     ) {
       throw new ForbiddenException(
-        'Las fotos solo están disponibles en el servidor local.',
+        'Administra las fotos desde el servidor local.',
       );
     }
   }
 
   async read(productId: string) {
+    if (this.remote.reader) {
+      if (!(await this.photos.productExists(productId))) {
+        throw new NotFoundException('Foto no disponible');
+      }
+      return this.remote.read(productId);
+    }
     this.assertLocal();
     const version = await this.photos.findVersion(productId);
     if (!version) throw new NotFoundException('Foto no disponible');
