@@ -33,7 +33,7 @@ export interface CorrelativoSyncPayloadV1 {
   currentNumber: number;
   issueDate: string;
   expirationDate: string;
-  status: 'ACTIVO' | 'AGOTADO' | 'VENCIDO';
+  status: 'ACTIVO' | 'AGOTADO' | 'VENCIDO' | 'RESERVADO';
   createdAt: string;
 }
 

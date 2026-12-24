@@ -1106,7 +1106,7 @@ describe('Entrega 4: Replicación de estado operativo, autoridad de escritura y 
       currentNumber: 500,
       issueDate: new Date('2026-01-01T00:00:00.000Z'),
       expirationDate: expFuture,
-      status: 'ACTIVO',
+      status: 'RESERVADO',
     });
     herokuPrisma._state.correlativos.set('corr-cont-safe', {
       id: 'corr-cont-safe',
@@ -1118,7 +1118,7 @@ describe('Entrega 4: Replicación de estado operativo, autoridad de escritura y 
       currentNumber: 1,
       issueDate: new Date('2026-01-01T00:00:00.000Z'),
       expirationDate: expFuture,
-      status: 'ACTIVO',
+      status: 'RESERVADO',
     });
 
     // Sembrar pedido abierto en mesa F1-M3 antes del apagón brusco
@@ -1149,6 +1149,21 @@ describe('Entrega 4: Replicación de estado operativo, autoridad de escritura y 
       })
       .expect(409);
     expect(overlapRes.body.code).toBe('CONTINGENCY_CORRELATIVO_OVERLAP_RISK');
+
+    // El rango que usa el local no sirve aunque no se cruce con otro: puede tener ventas sin enviar
+    herokuPrisma._state.correlativos.delete('corr-overlap');
+    const localRangeRes = await request(herokuApp.getHttpServer())
+      .post('/contingency/activate-heroku')
+      .set(adminHeaders)
+      .send({
+        incidentReason: 'Apagón servidor local',
+        isolationMethod: 'PHYSICAL_POWER_OFF_ATTESTED',
+        attestedLocalPoweredOffOrServiceDisabled: true,
+        allowedOperations: { orders: true, payments: true, invoicing: true },
+        contingencyCorrelativoId: 'corr-local',
+      })
+      .expect(409);
+    expect(localRangeRes.body.reasonCode).toBe('CORRELATIVO_NOT_RESERVED');
 
     // 4. Activar contingencia solo para pedidos y cocina (facturación bloqueada por defecto)
     const activatedRes = await request(herokuApp.getHttpServer())

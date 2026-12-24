@@ -315,7 +315,7 @@ export class InvoiceIssuingService {
         SELECT id FROM "Correlativo"
         WHERE id = ${snapshot.contingencyCorrelativoId}
           AND "documentType" = 'FACTURA'
-          AND "status" = 'ACTIVO'
+          AND "status" = 'RESERVADO'
         FOR UPDATE
       `;
       correlativoId = lockedContingency[0]?.id;
@@ -324,7 +324,7 @@ export class InvoiceIssuingService {
           statusCode: 409,
           code: 'CONTINGENCY_CORRELATIVO_UNAVAILABLE',
           message:
-            'El correlativo autorizado para contingencia ya no está ACTIVO o agotó sus folios.',
+            'El correlativo autorizado para contingencia ya no está reservado o agotó sus folios.',
         });
       }
     } else {

@@ -967,6 +967,7 @@ enum CorrelativoStatus {
   ACTIVO
   AGOTADO
   VENCIDO
+  RESERVADO
 }
 
 enum DocumentType {

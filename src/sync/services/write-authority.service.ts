@@ -1013,7 +1013,6 @@ export class WriteAuthorityService implements OnModuleInit {
       const safety = validateContingencyCorrelativoSafety({
         candidate: candidate as CorrelativoRangeCandidate,
         existingCorrelativos: allCorrelativos as CorrelativoRangeCandidate[],
-        localFenceSealedWithZeroPendingGaps: localSealedCleanly,
       });
       if (!safety.valid) {
         throw new ConflictException({

@@ -1212,7 +1212,7 @@ describe('Entrega 5 — Simulacro E2E: Contingencia, Idempotencia de Pagos, Conc
             currentNumber: 90001,
             issueDate: now,
             expirationDate: exp,
-            status: 'ACTIVO',
+            status: 'RESERVADO',
           },
           update: {},
         });

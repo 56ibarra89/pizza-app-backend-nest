@@ -210,7 +210,7 @@ export class SyncOutboxWriterService {
     currentNumber: number;
     issueDate: Date | string;
     expirationDate: Date | string;
-    status: 'ACTIVO' | 'AGOTADO' | 'VENCIDO';
+    status: 'ACTIVO' | 'AGOTADO' | 'VENCIDO' | 'RESERVADO';
     createdAt: Date | string;
   }): CorrelativoSyncPayloadV1 {
     return {

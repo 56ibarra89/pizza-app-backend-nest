@@ -1,4 +1,5 @@
 import { isBusinessDateExpired } from '../../common/time/business-time.util';
+import { getConfiguredInvoicePrefix } from '../../correlativos/validators/invoice-number';
 
 export interface CorrelativoRangeCandidate {
   id: string;
@@ -8,38 +9,38 @@ export interface CorrelativoRangeCandidate {
   endNumber: number;
   currentNumber: number;
   expirationDate: Date;
-  status: 'ACTIVO' | 'AGOTADO' | 'VENCIDO';
+  status: 'ACTIVO' | 'AGOTADO' | 'VENCIDO' | 'RESERVADO';
 }
 
 export interface ContingencyCorrelativoValidationResult {
   valid: boolean;
   reasonCode?:
-    | 'CORRELATIVO_NOT_ACTIVE'
+    | 'CORRELATIVO_NOT_RESERVED'
     | 'CORRELATIVO_EXPIRED'
     | 'CORRELATIVO_EXHAUSTED'
-    | 'CORRELATIVO_PREFIX_RANGE_OVERLAP'
-    | 'CORRELATIVO_SAME_PREFIX_UNSEALED_LOCAL';
+    | 'CORRELATIVO_PREFIX_RANGE_OVERLAP';
   message: string;
 }
 
 /**
  * Valida que el correlativo autorizado para facturar en contingencia no pueda solaparse
  * con ningún número emitido (o potencialmente emitido sin sincronizar) en el servidor local.
+ * Sólo sirve un rango RESERVADO: el local nunca lo consume, así que no importa si alcanzó
+ * a enviar sus últimas ventas antes de caer.
  */
 export function validateContingencyCorrelativoSafety(params: {
   candidate: CorrelativoRangeCandidate;
   existingCorrelativos: CorrelativoRangeCandidate[];
-  localFenceSealedWithZeroPendingGaps: boolean;
   now?: Date;
 }): ContingencyCorrelativoValidationResult {
   const { candidate, existingCorrelativos } = params;
   const now = params.now ?? new Date();
 
-  if (candidate.status !== 'ACTIVO') {
+  if (candidate.status !== 'RESERVADO') {
     return {
       valid: false,
-      reasonCode: 'CORRELATIVO_NOT_ACTIVE',
-      message: `El correlativo ${candidate.resolutionNumber} (${candidate.prefix}) no está ACTIVO.`,
+      reasonCode: 'CORRELATIVO_NOT_RESERVED',
+      message: `El correlativo ${candidate.resolutionNumber} (${candidate.prefix}) no está reservado para emergencias.`,
     };
   }
 
@@ -59,11 +60,14 @@ export function validateContingencyCorrelativoSafety(params: {
     };
   }
 
-  const normalizedPrefix = candidate.prefix.trim().toUpperCase();
+  const normalizedPrefix = getConfiguredInvoicePrefix(
+    candidate.prefix,
+  ).toUpperCase();
   const peersSamePrefix = existingCorrelativos.filter(
     (item) =>
       item.id !== candidate.id &&
-      item.prefix.trim().toUpperCase() === normalizedPrefix,
+      getConfiguredInvoicePrefix(item.prefix).toUpperCase() ===
+        normalizedPrefix,
   );
 
   for (const peer of peersSamePrefix) {
@@ -80,19 +84,6 @@ export function validateContingencyCorrelativoSafety(params: {
           `Usa una serie/prefijo exclusivo de contingencia o un rango estrictamente superior a ${peer.endNumber}.`,
       };
     }
-
-    if (
-      !params.localFenceSealedWithZeroPendingGaps &&
-      candidate.startNumber <= peer.endNumber
-    ) {
-      return {
-        valid: false,
-        reasonCode: 'CORRELATIVO_SAME_PREFIX_UNSEALED_LOCAL',
-        message:
-          `No se confirmó el cierre completo de folios locales del prefijo "${candidate.prefix}". ` +
-          `Usa un prefijo exclusivo de contingencia o un rango posterior a ${peer.endNumber}.`,
-      };
-    }
   }
 
   return {
@@ -100,6 +91,6 @@ export function validateContingencyCorrelativoSafety(params: {
     message:
       peersSamePrefix.length === 0
         ? `Serie exclusiva "${candidate.prefix}" (${candidate.startNumber}..${candidate.endNumber}) verificada sin solapamiento.`
-        : `Rango "${candidate.prefix}" (${candidate.startNumber}..${candidate.endNumber}) verificado por encima de los talonarios previos.`,
+        : `Rango "${candidate.prefix}" (${candidate.startNumber}..${candidate.endNumber}) verificado sin solapamiento.`,
   };
 }

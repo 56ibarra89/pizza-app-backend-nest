@@ -10,13 +10,18 @@ export function getInvoiceMonthlyPrefix(date: Date): string {
   return `${MONTHS[month - 1]}${String(year).slice(-2)}-`;
 }
 
+/** Prefijo tal como aparece en la factura, sin el mes que se antepone al emitir. */
+export function getConfiguredInvoicePrefix(prefix: string | null): string {
+  return (prefix ?? '').trim().replace(/^[a-z]{3}\d{2}-/i, '');
+}
+
 export function formatInvoiceNumber(
   date: Date,
   prefix: string | null,
   issuedNumber: number,
   endNumber: number,
 ): string {
-  const configuredPrefix = (prefix ?? '').replace(/^[a-z]{3}\d{2}-/i, '');
+  const configuredPrefix = getConfiguredInvoicePrefix(prefix);
   const paddedNumber = String(issuedNumber).padStart(String(endNumber).length, '0');
   return `${getInvoiceMonthlyPrefix(date)}${configuredPrefix}${paddedNumber}`;
 }

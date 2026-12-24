@@ -10,7 +10,10 @@ import { isBusinessDateExpired } from '../../common/time/business-time.util';
 import { acquireCorrelativoLock } from '../../common/database/correlativo-lock.util';
 import type { ICorrelativosRepository } from '../interfaces/correlativos.repository';
 import type { CorrelativoEntity } from '../entities/correlativo.entity';
-import { formatInvoiceNumber } from '../validators/invoice-number';
+import {
+  formatInvoiceNumber,
+  getConfiguredInvoicePrefix,
+} from '../validators/invoice-number';
 import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 
 @Injectable()
@@ -73,6 +76,7 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
           params.issueDate,
         );
       }
+      await this.assertReservedRangeIsExclusive(tx, params);
       if (params.status === CorrelativoStatus.ACTIVO) {
         await tx.correlativo.updateMany({
           where: {
@@ -182,6 +186,24 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
           );
         }
       }
+      if (existing) {
+        if (
+          existing.status === CorrelativoStatus.RESERVADO &&
+          params.status === CorrelativoStatus.ACTIVO
+        ) {
+          throw new BadRequestException(
+            'Un rango reservado para emergencias no puede usarse en el día a día. Registra otro rango.',
+          );
+        }
+        await this.assertReservedRangeIsExclusive(tx, {
+          id,
+          documentType: params.documentType ?? existing.documentType,
+          prefix: params.prefix ?? existing.prefix,
+          startNumber: params.startNumber ?? existing.startNumber,
+          endNumber: params.endNumber ?? existing.endNumber,
+          status: params.status ?? existing.status,
+        });
+      }
       const touchesActive =
         params.status === CorrelativoStatus.ACTIVO ||
         existing?.status === CorrelativoStatus.ACTIVO;
@@ -220,6 +242,56 @@ export class PrismaCorrelativosRepository implements ICorrelativosRepository {
       );
     }
     return executeUpdate(this.prisma);
+  }
+
+  /**
+   * El rango de emergencia debe tener una serie propia: así la nube puede facturar aunque
+   * no haya recibido las últimas ventas del servidor local.
+   */
+  private async assertReservedRangeIsExclusive(
+    tx: PrismaService,
+    range: {
+      id?: string;
+      documentType: DocumentType;
+      prefix: string | null;
+      startNumber: number;
+      endNumber: number;
+      status: CorrelativoStatus;
+    },
+  ): Promise<void> {
+    const isReserved = range.status === CorrelativoStatus.RESERVADO;
+    if (!isReserved && range.status !== CorrelativoStatus.ACTIVO) return;
+
+    const prefix = getConfiguredInvoicePrefix(range.prefix).toUpperCase();
+    if (isReserved && !prefix) {
+      throw new BadRequestException(
+        'El rango para emergencias necesita un prefijo propio, por ejemplo EMG-.',
+      );
+    }
+    const others = await tx.correlativo.findMany({
+      where: {
+        documentType: range.documentType,
+        ...(range.id && { id: { not: range.id } }),
+        ...(!isReserved && { status: CorrelativoStatus.RESERVADO }),
+      },
+      select: {
+        resolutionNumber: true,
+        prefix: true,
+        startNumber: true,
+        endNumber: true,
+      },
+    });
+    const overlapping = others.find(
+      (other) =>
+        getConfiguredInvoicePrefix(other.prefix).toUpperCase() === prefix &&
+        range.startNumber <= other.endNumber &&
+        other.startNumber <= range.endNumber,
+    );
+    if (overlapping) {
+      throw new BadRequestException(
+        `El rango se cruza con el de la resolución ${overlapping.resolutionNumber}. El rango para emergencias debe ser exclusivo.`,
+      );
+    }
   }
 
   private async assertInvoiceRangeAvailable(

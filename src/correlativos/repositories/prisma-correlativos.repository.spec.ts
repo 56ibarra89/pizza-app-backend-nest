@@ -57,6 +57,7 @@ describe('PrismaCorrelativosRepository — B25 concurrency lock & ordering', () 
         return 1;
       }),
       correlativo: {
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockImplementation(async () => {
           callOrder.push('updateMany');
           return { count: 1 };

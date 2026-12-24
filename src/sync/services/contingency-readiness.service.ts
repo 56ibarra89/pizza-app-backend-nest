@@ -9,7 +9,7 @@ import { WriteAuthorityService } from './write-authority.service';
 
 const ESSENTIAL_CONTINGENCY_APP_CONFIG_IDS = [
   'general_config',
-  'tax_config',
+  'app_factura_tax_config',
   'empresa_config',
   'payment_methods',
 ] as const;
@@ -83,7 +83,6 @@ export class ContingencyReadinessService {
       appConfigs,
       correlativos,
       users,
-      latestCheckpoint,
     ] = await Promise.all([
       this.prisma.kitchen.findMany({ where: { isActive: true } }),
       this.prisma.category.findMany({
@@ -139,9 +138,6 @@ export class ContingencyReadinessService {
           accessRole: { select: { code: true } },
           kitchenAssignments: { select: { id: true }, take: 1 },
         },
-      }),
-      this.prisma.syncOriginCheckpoint.findFirst({
-        orderBy: [{ updatedAt: 'desc' }, { generation: 'desc' }],
       }),
     ]);
 
@@ -215,22 +211,14 @@ export class ContingencyReadinessService {
         (id) => !presentConfigSet.has(id),
       );
 
-    const hasPendingGaps =
-      Array.isArray(latestCheckpoint?.pendingGaps) &&
-      (latestCheckpoint.pendingGaps as unknown[]).length > 0;
     const authority = this.writeAuthority.getSnapshot();
-    const localSealedCleanly =
-      authority.isolationConfirmed &&
-      authority.isolationMethod === 'API_FENCED_VERIFIED' &&
-      !hasPendingGaps;
 
     const safeContingencyCorrelativos = correlativos
-      .filter((c) => c.status === 'ACTIVO')
+      .filter((c) => c.status === 'RESERVADO')
       .flatMap((candidate) => {
         const evalResult = validateContingencyCorrelativoSafety({
           candidate: candidate as CorrelativoRangeCandidate,
           existingCorrelativos: correlativos as CorrelativoRangeCandidate[],
-          localFenceSealedWithZeroPendingGaps: localSealedCleanly,
           now,
         });
         if (!evalResult.valid) return [];
@@ -312,7 +300,7 @@ export class ContingencyReadinessService {
     }
     if (safeContingencyCorrelativos.length === 0) {
       warnings.push(
-        'No hay un correlativo de contingencia libre de solapamiento; la facturación permanecerá bloqueada aunque se habilite toma de pedidos.',
+        'No hay un correlativo reservado para emergencias; la facturación permanecerá bloqueada aunque se habilite toma de pedidos.',
       );
     }
 
