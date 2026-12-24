@@ -12,8 +12,8 @@ function setup() {
     pending: jest.fn().mockResolvedValue([job]),
     claim: jest.fn().mockResolvedValue(true),
     finish: jest.fn(),
+    findDataByVersion: jest.fn().mockResolvedValue(Buffer.from('webp')),
   };
-  const local = { read: jest.fn().mockResolvedValue(Buffer.from('webp')) };
   const remote = { publisher: true, publish: jest.fn() };
   const state = {
     nodeRole: 'sender',
@@ -22,24 +22,23 @@ function setup() {
   };
   const worker = new ProductPhotoSyncService(
     photos as never,
-    local as never,
     remote as never,
     { getSnapshot: () => state } as never,
   );
-  return { worker, photos, local, remote, state };
+  return { worker, photos, remote, state };
 }
 
 describe('Publicación de fotos en R2', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('aplaza un fallo y procesa el retiro siguiente sin abrir archivos', async () => {
-    const { worker, photos, local, remote } = setup();
+  it('aplaza un fallo y procesa el retiro siguiente sin leer imágenes', async () => {
+    const { worker, photos, remote } = setup();
     const removal = { ...job, productId: 'other', version: null };
     photos.pending.mockResolvedValue([job, removal]);
     remote.publish.mockRejectedValueOnce(new Error('offline'));
     const now = Date.now();
     await worker.flush();
-    expect(local.read).toHaveBeenCalledTimes(1);
+    expect(photos.findDataByVersion).toHaveBeenCalledTimes(1);
     expect(remote.publish).toHaveBeenLastCalledWith('other', null);
     expect(photos.finish.mock.calls[0][1].getTime()).toBeGreaterThanOrEqual(
       now + 15_000,
@@ -47,9 +46,9 @@ describe('Publicación de fotos en R2', () => {
     expect(photos.finish).toHaveBeenLastCalledWith(removal);
   });
 
-  it('no trata un WebP local perdido como eliminación', async () => {
-    const { worker, photos, local, remote } = setup();
-    local.read.mockRejectedValue(new Error('missing'));
+  it('no trata una foto sin imagen como eliminación', async () => {
+    const { worker, photos, remote } = setup();
+    photos.findDataByVersion.mockResolvedValue(null);
     await worker.flush();
     expect(remote.publish).not.toHaveBeenCalled();
     expect(photos.finish).toHaveBeenCalledWith(job, expect.any(Date));

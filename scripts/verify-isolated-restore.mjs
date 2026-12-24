@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, appendFile, mkdir, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, appendFile, mkdir, open, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -59,6 +59,42 @@ export function sanitizeTempDbName(name) {
   return name;
 }
 
+/** pg_dump escribe esta marca al terminar. Sin ella, la copia está truncada. */
+export async function isCompleteSqlDump(filePath) {
+  const file = await open(filePath, "r");
+  try {
+    const { size } = await file.stat();
+    const tail = Buffer.alloc(Math.min(size, 1024));
+    await file.read(tail, 0, tail.length, size - tail.length);
+    return tail.includes("-- PostgreSQL database dump complete");
+  } finally {
+    await file.close();
+  }
+}
+
+export const PHOTO_COLUMNS_SQL = `
+SELECT COALESCE(string_agg(column_name, ','), '')
+FROM information_schema.columns
+WHERE table_schema = 'public' AND table_name = 'ProductPhoto';
+`.trim();
+
+/** Las copias anteriores a la fase 2.4.1 pueden no tener la tabla o la imagen. */
+export function buildPhotoVerificationSql(columns) {
+  if (!columns.includes("version")) return null;
+  const hasData = columns.includes("data") && columns.includes("sha256");
+  return `
+SELECT json_build_object(
+  'total', COUNT(*)::int,
+  'withoutData', ${hasData ? `COUNT(*) FILTER (WHERE "data" IS NULL)::int` : "COUNT(*)::int"},
+  'corrupt', ${hasData ? `COUNT(*) FILTER (WHERE "data" IS NOT NULL AND ("sha256" IS DISTINCT FROM encode(sha256("data"), 'hex') OR "byteSize" <> octet_length("data")))::int` : "0"},
+  'items', COALESCE(json_agg(json_build_object(
+    'productId', "productId", 'version', "version", 'byteSize', "byteSize"${hasData ? `, 'sha256', "sha256"` : ""}
+  ) ORDER BY "productId"), '[]'::json)
+)::text
+FROM "ProductPhoto";
+`.trim();
+}
+
 export function buildVerificationSql() {
   const tableList = REQUIRED_CORE_TABLES.map((t) => `'${t}'`).join(", ");
   return `
@@ -108,9 +144,9 @@ SELECT json_build_object(
   'correlativos', COALESCE((
     SELECT json_agg(row_to_json(c))
     FROM (
-      SELECT "serie", "estado", "actual", "hasta"
+      SELECT "prefix" AS "serie", "status" AS "estado", "currentNumber" AS "actual", "endNumber" AS "hasta"
       FROM "Correlativo"
-      ORDER BY "updatedAt" DESC
+      ORDER BY "createdAt" DESC
     ) c
   ), '[]'::json)
 )::text;
@@ -177,6 +213,18 @@ export function evaluateRestoreReport(summary) {
         : "Sin series registradas aún",
   });
 
+  if (summary.photos) {
+    const { total, withoutData, corrupt } = summary.photos;
+    checks.push({
+      check: "Fotos del catálogo completas",
+      ok: withoutData === 0 && corrupt === 0,
+      detail:
+        withoutData || corrupt
+          ? `COPIA PARCIAL: ${total} referenciadas, ${withoutData} sin imagen, ${corrupt} con huella distinta`
+          : `${total} referenciadas, todas con huella SHA-256 correcta`,
+    });
+  }
+
   return {
     passed: checks.every((c) => c.ok),
     checks,
@@ -233,6 +281,9 @@ async function main() {
   const fileStat = await stat(backupPath);
   if (fileStat.size === 0) {
     throw new Error("El archivo de respaldo está vacío.");
+  }
+  if (!(await isCompleteSqlDump(backupPath))) {
+    throw new Error("El respaldo está incompleto: falta la marca final de pg_dump.");
   }
 
   const dbUrlIdx = args.indexOf("--db-url");
@@ -295,6 +346,13 @@ async function main() {
       buildVerificationSql(),
     ]);
     const summary = JSON.parse(verifyRes.stdout.trim());
+    const queryText = async (sql) =>
+      (await runPsql(psqlPath, creds, tempDbName, ["-t", "-A", "-c", sql])).stdout.trim();
+    const photoColumns = (await queryText(PHOTO_COLUMNS_SQL)).split(",");
+    const photoSql = buildPhotoVerificationSql(photoColumns);
+    summary.photos = photoSql
+      ? JSON.parse(await queryText(photoSql))
+      : { total: 0, withoutData: 0, corrupt: 0, items: [] };
     const evaluation = evaluateRestoreReport(summary);
 
     let liveDelta = null;

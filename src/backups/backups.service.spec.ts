@@ -8,10 +8,19 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { BackupsService } from './backups.service';
+import { LocalFirstCloudBackupProvider } from './interfaces/cloud-backup-provider.interface';
 
 jest.mock('child_process', () => ({
+  ...jest.requireActual<typeof childProcess>('child_process'),
   execFile: jest.fn(),
 }));
+
+const DUMP_END = '\n--\n-- PostgreSQL database dump complete\n--\n';
+const localAuthority = {
+  nodeRole: 'sender',
+  operationalMode: 'local',
+  writeEnabled: true,
+};
 
 describe('BackupsService restore safeguards (H03)', () => {
   const execFileMock = childProcess.execFile as unknown as jest.Mock;
@@ -23,7 +32,7 @@ describe('BackupsService restore safeguards (H03)', () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pizza-backup-test-'));
     validSqlFile = path.join(tempDir, 'restore-source.sql');
     emptySqlFile = path.join(tempDir, 'empty.sql');
-    fs.writeFileSync(validSqlFile, '-- PostgreSQL database dump\nSELECT 1;\n');
+    fs.writeFileSync(validSqlFile, `-- PostgreSQL database dump\nSELECT 1;\n${DUMP_END}`);
     fs.writeFileSync(emptySqlFile, '');
   });
 
@@ -37,7 +46,10 @@ describe('BackupsService restore safeguards (H03)', () => {
     }
   });
 
-  function createService(stubHelpers = true) {
+  function createService(
+    stubHelpers = true,
+    { state = localAuthority, missingPhotos = 0, notifications = undefined as unknown } = {},
+  ) {
     const configService = {
       get: jest
         .fn()
@@ -61,6 +73,9 @@ describe('BackupsService restore safeguards (H03)', () => {
       appConfigService as never,
       cloudProvider as never,
       systemLogs as never,
+      { getSnapshot: () => state } as never,
+      { countWithoutData: async () => missingPhotos } as never,
+      notifications as never,
     );
 
     if (stubHelpers) {
@@ -253,7 +268,7 @@ describe('BackupsService restore safeguards (H03)', () => {
         activeCount += 1;
         maxConcurrent = Math.max(maxConcurrent, activeCount);
         const destPath = args[args.length - 1];
-        fs.writeFileSync(destPath, '-- sql dump');
+        fs.writeFileSync(destPath, DUMP_END);
         setTimeout(() => {
           activeCount -= 1;
           callback(null, { stdout: '', stderr: '' });
@@ -333,6 +348,8 @@ describe('BackupsService restore safeguards (H03)', () => {
       appConfigService as never,
       cloudProvider as never,
       systemLogs as never,
+      { getSnapshot: () => localAuthority } as never,
+      { countWithoutData: async () => 0 } as never,
       notifications as never,
     );
     Object.assign(service as unknown as { storageDir: string }, {
@@ -399,5 +416,116 @@ describe('BackupsService restore safeguards (H03)', () => {
     expect(deletedCount).toBe(1);
     expect(fs.existsSync(oldSafety)).toBe(true);
     expect(fs.existsSync(oldAuto)).toBe(false);
+  });
+
+  function dumpWith(content: string) {
+    execFileMock.mockImplementation(
+      (
+        _file: string,
+        args: string[],
+        _options: unknown,
+        callback: (err: Error | null, result?: unknown) => void,
+      ) => {
+        fs.writeFileSync(args[args.length - 1], content);
+        callback(null, { stdout: '', stderr: '' });
+      },
+    );
+  }
+
+  function createGenerator(options = {}) {
+    const service = createService(false, options);
+    Object.assign(service as unknown as { storageDir: string }, {
+      storageDir: path.join(tempDir, 'respaldos'),
+    });
+    jest.spyOn(service, 'resolveBinaryPath').mockReturnValue('pg_dump');
+    return service;
+  }
+
+  it('descarta un volcado truncado y conserva la última copia válida', async () => {
+    const service = createGenerator();
+    dumpWith(DUMP_END);
+    const valid = await service.generateBackup('MANUAL');
+    dumpWith('CREATE TABLE "Order" (');
+    await expect(service.generateBackup('MANUAL')).rejects.toThrow(
+      /incompleto/,
+    );
+    expect(fs.readdirSync(path.join(tempDir, 'respaldos'))).toEqual([
+      valid.filename,
+    ]);
+  });
+
+  it('rechaza restaurar una copia truncada antes de tocar la base', async () => {
+    const service = createService();
+    fs.writeFileSync(validSqlFile, 'SELECT 1;');
+    await expect(
+      service.restoreBackup({ filename: 'restore-source.sql' }),
+    ).rejects.toThrow(BadRequestException);
+    expect(service.generateBackup).not.toHaveBeenCalled();
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it('avisa cuando el respaldo no incluye la imagen de alguna foto', async () => {
+    const notifications = {
+      emitSystemAlert: jest.fn().mockResolvedValue(undefined),
+    };
+    dumpWith(DUMP_END);
+    await createGenerator({ notifications }).generateBackup('MANUAL');
+    expect(notifications.emitSystemAlert).not.toHaveBeenCalled();
+    await createGenerator({ notifications, missingPhotos: 2 }).generateBackup(
+      'MANUAL',
+    );
+    expect(notifications.emitSystemAlert).toHaveBeenCalledWith(
+      expect.stringMatching(/fotos/),
+      expect.stringMatching(/2 foto/),
+    );
+  });
+
+  it.each([
+    { nodeRole: 'receiver', operationalMode: 'read_only_query' },
+    { operationalMode: 'contingency' },
+    { operationalMode: 'uncertain_blocked', writeEnabled: false },
+    { writeEnabled: false },
+  ])('no genera copias por cierre de turno sin autoridad local: %o', async (state) => {
+    const service = createGenerator({ state: { ...localAuthority, ...state } });
+    const generate = jest.spyOn(service, 'generateBackup');
+    await service.handleShiftClosedEvent({ shiftId: 's1' });
+    expect(generate).not.toHaveBeenCalled();
+  });
+
+  it('genera la copia por cierre de turno en el servidor local autorizado', async () => {
+    const service = createGenerator();
+    dumpWith(DUMP_END);
+    const generate = jest.spyOn(service, 'generateBackup');
+    await service.handleShiftClosedEvent({ shiftId: 's1' });
+    expect(generate).toHaveBeenCalledWith('SHIFT_CLOSE');
+  });
+
+  it('solo da por sincronizada una réplica externa verificada', async () => {
+    const external = path.join(tempDir, 'externo');
+    const previous = process.env.BACKUP_EXTERNAL_DIR;
+    process.env.BACKUP_EXTERNAL_DIR = external;
+    try {
+      const provider = new LocalFirstCloudBackupProvider();
+      const service = createGenerator();
+      Object.assign(service, { cloudProvider: provider });
+      dumpWith(DUMP_END);
+      const item = await service.generateBackup('MANUAL');
+      expect(item.location).toBe('SYNCED');
+      expect(fs.readdirSync(external)).toEqual([item.filename]);
+
+      // Una réplica con otro tamaño vuelve a figurar solo como local.
+      fs.writeFileSync(path.join(external, item.filename), 'cortada');
+      expect((await service.listBackups())[0].location).toBe('LOCAL');
+
+      // Con el segundo disco ausente, la copia local sigue siendo válida.
+      const blocked = path.join(tempDir, 'archivo');
+      fs.writeFileSync(blocked, '');
+      process.env.BACKUP_EXTERNAL_DIR = path.join(blocked, 'disco');
+      const local = await service.generateBackup('MANUAL');
+      expect(local.location).toBe('LOCAL');
+    } finally {
+      if (previous === undefined) delete process.env.BACKUP_EXTERNAL_DIR;
+      else process.env.BACKUP_EXTERNAL_DIR = previous;
+    }
   });
 });

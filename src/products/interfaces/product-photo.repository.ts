@@ -5,6 +5,11 @@ export interface ProductPhoto {
   height: number;
 }
 
+export interface ProductPhotoFile extends ProductPhoto {
+  sha256: string;
+  data: Uint8Array<ArrayBuffer>;
+}
+
 export interface PendingPhoto {
   productId: string;
   revision: string;
@@ -17,10 +22,11 @@ export abstract class ProductPhotoRepository {
   abstract claim(job: PendingPhoto): Promise<boolean>;
   abstract finish(job: PendingPhoto, retryAt?: Date): Promise<void>;
   abstract productExists(productId: string): Promise<boolean>;
-  abstract findVersion(productId: string): Promise<string | null>;
+  abstract findData(productId: string): Promise<Buffer | null>;
+  abstract findDataByVersion(version: string): Promise<Buffer | null>;
+  abstract countWithoutData(): Promise<number>;
   abstract replace(
     productId: string,
-    photo: ProductPhoto | null,
-  ): Promise<string | null>;
-  abstract isReferenced(version: string): Promise<boolean>;
+    photo: ProductPhotoFile | null,
+  ): Promise<void>;
 }

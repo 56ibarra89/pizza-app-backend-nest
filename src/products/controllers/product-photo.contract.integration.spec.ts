@@ -3,20 +3,17 @@ import {
   NotFoundException,
   ValidationPipe,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import { mkdtemp, readdir, rm, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import request from 'supertest';
 import { RolesGuard } from '../../common';
 import { SyncConfigService } from '../../sync/services/sync-config.service';
 import {
   ProductPhotoRepository,
-  type ProductPhoto,
+  type ProductPhotoFile,
 } from '../interfaces/product-photo.repository';
-import { LocalProductPhotoStore } from '../services/local-product-photo.store';
+import { ProductPhotoOptimizer } from '../services/product-photo-optimizer';
 import { ProductPhotoService } from '../services/product-photo.service';
 import { R2ProductPhotoStore } from '../services/r2-product-photo.store';
 import { ProductPhotoController } from './product-photo.controller';
@@ -27,27 +24,24 @@ describe('Fotografías locales de productos (HTTP)', () => {
   const admin = { role: 'admin', permissions: 'products.manage' };
   const reader = { role: 'cajero', permissions: 'products.read' };
   const sync = { getRole: () => 'sender', getOperationalMode: () => 'local' };
-  let version: string | null = null;
+  let stored: ProductPhotoFile | null = null;
   const remote = { reader: false, read: jest.fn() };
   const repo = {
     productExists: async (productId: string) => productId === id,
-    findVersion: async () => version,
-    replace: jest.fn(async (productId: string, photo: ProductPhoto | null) => {
-      if (productId !== id) throw new NotFoundException();
-      const previous = version;
-      version = photo?.version ?? null;
-      return previous;
-    }),
-    isReferenced: async (candidate: string) => candidate === version,
+    findData: async () => (stored ? Buffer.from(stored.data) : null),
+    replace: jest.fn(
+      async (productId: string, photo: ProductPhotoFile | null) => {
+        if (productId !== id) throw new NotFoundException();
+        stored = photo;
+      },
+    ),
   };
   let app: INestApplication;
-  let directory: string;
   let jpeg: Buffer;
   const api = () => request(app.getHttpServer());
   const upload = () => api().put(route).set(admin);
 
   beforeAll(async () => {
-    directory = await mkdtemp(join(tmpdir(), 'pos-photo-'));
     jpeg = await sharp({
       create: { width: 1600, height: 900, channels: 3, background: 'red' },
     })
@@ -60,11 +54,7 @@ describe('Fotografías locales de productos (HTTP)', () => {
         RolesGuard,
         ProductPhotoService,
         { provide: R2ProductPhotoStore, useValue: remote },
-        LocalProductPhotoStore,
-        {
-          provide: ConfigService,
-          useValue: new ConfigService({ PRODUCT_PHOTO_DIR: directory }),
-        },
+        ProductPhotoOptimizer,
         { provide: SyncConfigService, useValue: sync },
         { provide: ProductPhotoRepository, useValue: repo },
       ],
@@ -90,13 +80,11 @@ describe('Fotografías locales de productos (HTTP)', () => {
 
   afterEach(async () => {
     jest.restoreAllMocks();
-    if (version) await api().delete(route).set(admin).expect(204);
-    expect(await readdir(directory)).toEqual([]);
+    if (stored) await api().delete(route).set(admin).expect(204);
   });
 
   afterAll(async () => {
     await app.close();
-    await rm(directory, { recursive: true, force: true });
   });
 
   it('exige permisos y rol de administrador incluso si el cajero tiene products.manage', async () => {
@@ -145,11 +133,16 @@ describe('Fotografías locales de productos (HTTP)', () => {
   it('convierte, sustituye sin conservar el original y permite retirar la foto dos veces', async () => {
     await api().get(route).set(reader).expect(404);
     const saved = await upload().attach('file', jpeg, 'foto.jpg').expect(200);
-    expect(saved.body).toMatchObject({
+    // La respuesta conserva el contrato: solo metadatos, sin la imagen.
+    expect(saved.body).toEqual({
       width: 800,
       height: 450,
       version: expect.any(String),
+      byteSize: expect.any(Number),
     });
+    expect(stored?.sha256).toBe(
+      createHash('sha256').update(stored!.data).digest('hex'),
+    );
     const response = await api()
       .get(route)
       .set(reader)
@@ -163,7 +156,7 @@ describe('Fotografías locales de productos (HTTP)', () => {
     const next = await upload().attach('file', small, 'otra.png').expect(200);
     expect(next.body).toMatchObject({ width: 60, height: 120 });
     expect(next.body.version).not.toEqual(saved.body.version);
-    expect(await readdir(directory)).toEqual([next.body.version + '.webp']);
+    expect(stored?.version).toBe(next.body.version);
     await api().delete(route).set(admin).expect(204);
     await api().delete(route).set(admin).expect(204);
     await api().get(route).set(reader).expect(404);
@@ -190,14 +183,12 @@ describe('Fotografías locales de productos (HTTP)', () => {
       .expect(400);
   });
 
-  it('mantiene la foto vigente si falla la base y elimina el archivo no publicado', async () => {
+  it('mantiene la foto vigente si falla la base', async () => {
     const webp = await sharp(jpeg).webp().toBuffer();
     const saved = await upload().attach('file', webp, 'foto.webp').expect(200);
     repo.replace.mockRejectedValueOnce(new NotFoundException());
     await upload().attach('file', jpeg, 'otra.jpg').expect(404);
-    expect(await readdir(directory)).toEqual([saved.body.version + '.webp']);
+    expect(stored?.version).toBe(saved.body.version);
     await api().get(route).set(reader).expect(200);
-    await unlink(join(directory, saved.body.version + '.webp'));
-    await api().get(route).set(reader).expect(404);
   });
 });

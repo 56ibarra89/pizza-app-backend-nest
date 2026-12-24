@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { WriteAuthorityService } from '../../sync/services/write-authority.service';
 import { ProductPhotoRepository } from '../interfaces/product-photo.repository';
-import { LocalProductPhotoStore } from './local-product-photo.store';
 import { R2ProductPhotoStore } from './r2-product-photo.store';
 
 @Injectable()
@@ -12,7 +11,6 @@ export class ProductPhotoSyncService {
 
   constructor(
     private readonly photos: ProductPhotoRepository,
-    private readonly local: LocalProductPhotoStore,
     private readonly remote: R2ProductPhotoStore,
     private readonly authority: WriteAuthorityService,
   ) {}
@@ -37,7 +35,11 @@ export class ProductPhotoSyncService {
         if (!this.canPublish()) break;
         if (!(await this.photos.claim(job))) continue;
         try {
-          const bytes = job.version ? await this.local.read(job.version) : null;
+          const bytes = job.version
+            ? await this.photos.findDataByVersion(job.version)
+            : null;
+          // Una foto ausente se reintenta. Solo una versión nula retira la copia.
+          if (job.version && !bytes) throw new Error('Foto no disponible');
           await this.remote.publish(job.productId, bytes);
           await this.photos.finish(job);
         } catch {

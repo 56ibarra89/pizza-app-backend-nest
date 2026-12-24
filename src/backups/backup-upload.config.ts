@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import type { Request } from 'express';
 import { randomUUID } from 'node:crypto';
+import { open } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { diskStorage } from 'multer';
@@ -22,6 +23,19 @@ export function isSqlBackupFilename(filename: unknown): filename is string {
     path.basename(trimmed) === trimmed &&
     path.extname(trimmed).toLowerCase() === '.sql'
   );
+}
+
+/** pg_dump escribe esta marca al terminar. Sin ella, la copia está truncada. */
+export async function isCompleteSqlDump(filePath: string): Promise<boolean> {
+  const file = await open(filePath, 'r');
+  try {
+    const { size } = await file.stat();
+    const tail = Buffer.alloc(Math.min(size, 1024));
+    await file.read(tail, 0, tail.length, size - tail.length);
+    return tail.includes('-- PostgreSQL database dump complete');
+  } finally {
+    await file.close();
+  }
 }
 
 export const backupUploadOptions = {

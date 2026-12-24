@@ -37,7 +37,10 @@ import {
   type IBackupAlertNotifier,
 } from './interfaces/backup-alert-notifier.interface';
 import { SystemLogsService } from '../system-logs/services/system-logs.service';
+import { ProductPhotoRepository } from '../products/interfaces/product-photo.repository';
+import { WriteAuthorityService } from '../sync/services/write-authority.service';
 import {
+  isCompleteSqlDump,
   isSqlBackupFilename,
   MAX_BACKUP_UPLOAD_BYTES,
   MAX_BACKUP_UPLOAD_MB,
@@ -99,6 +102,8 @@ export class BackupsService implements OnModuleInit {
     @Inject(CLOUD_BACKUP_PROVIDER)
     private readonly cloudProvider: ICloudBackupProvider,
     private readonly systemLogs: SystemLogsService,
+    private readonly authority: WriteAuthorityService,
+    private readonly photos: ProductPhotoRepository,
     @Optional()
     @Inject(BACKUP_ALERT_NOTIFIER)
     private readonly notifications?: IBackupAlertNotifier,
@@ -587,6 +592,8 @@ export class BackupsService implements OnModuleInit {
 
     const filename = `${prefix}_${timestamp}.sql`;
     const destinationPath = path.join(this.storageDir, filename);
+    // El nombre definitivo solo existe cuando el volcado terminó y se comprobó.
+    const partialPath = `${destinationPath}.partial`;
 
     const args = [
       '-h',
@@ -603,7 +610,7 @@ export class BackupsService implements OnModuleInit {
       '--no-owner',
       '--no-privileges',
       '-f',
-      destinationPath,
+      partialPath,
     ];
 
     try {
@@ -625,6 +632,11 @@ export class BackupsService implements OnModuleInit {
         },
         maxBuffer: 16 * 1024 * 1024,
       });
+
+      if (!(await isCompleteSqlDump(partialPath))) {
+        throw new Error('El volcado quedó incompleto y se descartó');
+      }
+      fs.renameSync(partialPath, destinationPath);
 
       const stat = fs.statSync(destinationPath);
       const sizeBytes = stat.size;
@@ -659,6 +671,8 @@ export class BackupsService implements OnModuleInit {
         );
       }
 
+      await this.warnAboutPhotosWithoutData(filename);
+
       // Aplicar política de retención para depurar copias viejas
       await this.cleanExpiredBackups().catch((err) => {
         this.logger.error(`Error al aplicar política de retención: ${err}`);
@@ -686,9 +700,9 @@ export class BackupsService implements OnModuleInit {
     } catch (err: any) {
       const errorMessage = err?.message || 'Error en pg_dump';
       this.logger.error(`Fallo al ejecutar pg_dump: ${errorMessage}`);
-      if (fs.existsSync(destinationPath)) {
+      if (fs.existsSync(partialPath)) {
         try {
-          fs.unlinkSync(destinationPath);
+          fs.unlinkSync(partialPath);
         } catch {
           // ignore
         }
@@ -723,13 +737,40 @@ export class BackupsService implements OnModuleInit {
     }
   }
 
+  /** Una copia es parcial si la base referencia fotos cuya imagen no contiene. */
+  private async warnAboutPhotosWithoutData(filename: string): Promise<void> {
+    try {
+      const missing = await this.photos.countWithoutData();
+      if (!missing) return;
+      const message = `El respaldo ${filename} no incluye la imagen de ${missing} foto(s) del catálogo. Impórtalas con scripts/import-product-photos.mjs o vuelve a subirlas.`;
+      this.logger.warn(message);
+      await this.notifications?.emitSystemAlert(
+        'Respaldo sin todas las fotos',
+        message,
+      );
+    } catch (err) {
+      this.logger.warn(`No se pudo comprobar las fotos del respaldo: ${err}`);
+    }
+  }
+
+  /** Solo el servidor local con escritura activa genera copias por su cuenta. */
+  private hasLocalAuthority(): boolean {
+    const state = this.authority.getSnapshot();
+    return (
+      !process.env.DYNO &&
+      state.nodeRole !== 'receiver' &&
+      state.operationalMode === 'local' &&
+      state.writeEnabled
+    );
+  }
+
   /**
    * Lista todos los archivos de respaldo almacenados localmente con sus metadatos.
    */
   async listBackups(): Promise<BackupItemDto[]> {
     this.ensureStorageDir();
     const files = fs.readdirSync(this.storageDir);
-    let externalSyncedNames = new Set<string>();
+    let externalSizes = new Map<string, number>();
     try {
       if (
         typeof this.cloudProvider?.isConfigured === 'function' &&
@@ -737,7 +778,9 @@ export class BackupsService implements OnModuleInit {
         typeof this.cloudProvider.list === 'function'
       ) {
         const externalItems = await this.cloudProvider.list();
-        externalSyncedNames = new Set(externalItems.map((i) => i.filename));
+        externalSizes = new Map(
+          externalItems.map((item) => [item.filename, item.sizeBytes]),
+        );
       }
     } catch {
       // Si el segundo destino no responde temporalmente, seguimos listando los archivos locales
@@ -767,7 +810,8 @@ export class BackupsService implements OnModuleInit {
           sizeMb,
           createdAt: stat.mtime,
           type,
-          location: externalSyncedNames.has(filename) ? 'SYNCED' : 'LOCAL',
+          location:
+            externalSizes.get(filename) === sizeBytes ? 'SYNCED' : 'LOCAL',
         });
       } catch (err) {
         this.logger.warn(`No se pudo leer metadatos de ${filename}: ${err}`);
@@ -871,6 +915,12 @@ export class BackupsService implements OnModuleInit {
       if (sourceStat.size > MAX_BACKUP_UPLOAD_BYTES) {
         throw new BadRequestException(
           `El respaldo supera el límite de ${MAX_BACKUP_UPLOAD_MB} MB`,
+        );
+      }
+
+      if (!(await isCompleteSqlDump(sourcePath))) {
+        throw new BadRequestException(
+          'El respaldo está incompleto: falta la marca final de pg_dump',
         );
       }
 
@@ -1074,7 +1124,11 @@ export class BackupsService implements OnModuleInit {
     const files = fs.readdirSync(this.storageDir);
 
     for (const file of files) {
-      if (!file.endsWith('.sql') || file.startsWith('safety-snapshot')) continue;
+      // Un .partial solo queda si el proceso se cortó durante un volcado.
+      const isLeftover = file.endsWith('.sql.partial');
+      const isExpirable =
+        file.endsWith('.sql') && !file.startsWith('safety-snapshot');
+      if (!isLeftover && !isExpirable) continue;
       const fullPath = path.join(this.storageDir, file);
       try {
         const stat = fs.statSync(fullPath);
@@ -1098,34 +1152,7 @@ export class BackupsService implements OnModuleInit {
    */
   @Cron(CronExpression.EVERY_MINUTE)
   async handleScheduledCron() {
-    const syncRole = (
-      this.configService.get<string>('SYNC_ROLE') ||
-      process.env.SYNC_ROLE ||
-      'sender'
-    )
-      .trim()
-      .toLowerCase();
-    if (syncRole === 'receiver') {
-      return;
-    }
-    const opMode = (
-      this.configService.get<string>('POS_OPERATIONAL_MODE') ||
-      process.env.POS_OPERATIONAL_MODE ||
-      'local'
-    )
-      .trim()
-      .toLowerCase();
-    if (
-      [
-        'read_only_query',
-        'consulta',
-        'fenced_isolated',
-        'aislado',
-        'uncertain_blocked',
-      ].includes(opMode)
-    ) {
-      return;
-    }
+    if (!this.hasLocalAuthority()) return;
     try {
       const config = await this.getConfig();
       const now = new Date();
@@ -1198,6 +1225,7 @@ export class BackupsService implements OnModuleInit {
     shiftId: string;
     closeType?: string;
   }) {
+    if (!this.hasLocalAuthority()) return;
     try {
       const config = await this.getConfig();
       if (!config.backupOnShiftClose) return;

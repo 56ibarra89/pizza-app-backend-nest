@@ -1,5 +1,7 @@
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { pipeline } from 'stream/promises';
 
 export interface CloudBackupResult {
   success: boolean;
@@ -26,6 +28,12 @@ export interface ICloudBackupProvider {
 }
 
 export const CLOUD_BACKUP_PROVIDER = 'CLOUD_BACKUP_PROVIDER';
+
+async function sha256(filePath: string): Promise<string> {
+  const hash = createHash('sha256');
+  await pipeline(fs.createReadStream(filePath), hash);
+  return hash.digest('hex');
+}
 
 /**
  * Proveedor base inicial: Replica respaldos hacia un directorio externo o volumen
@@ -57,16 +65,21 @@ export class LocalFirstCloudBackupProvider implements ICloudBackupProvider {
       };
     }
 
+    const targetPath = path.join(externalDir, path.basename(filename));
+    const partialPath = `${targetPath}.partial`;
     try {
       await fs.promises.mkdir(externalDir, { recursive: true });
-      const sanitizedName = path.basename(filename);
-      const targetPath = path.join(externalDir, sanitizedName);
-      await fs.promises.copyFile(filePath, targetPath);
+      await fs.promises.copyFile(filePath, partialPath);
+      if ((await sha256(filePath)) !== (await sha256(partialPath))) {
+        throw new Error('La réplica externa no coincide con la copia local');
+      }
+      await fs.promises.rename(partialPath, targetPath);
       return {
         success: true,
         cloudUrl: targetPath,
       };
     } catch (error: unknown) {
+      await fs.promises.unlink(partialPath).catch(() => undefined);
       return {
         success: false,
         error: error instanceof Error ? error.message : String(error),

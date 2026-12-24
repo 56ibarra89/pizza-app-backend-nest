@@ -730,6 +730,9 @@ model ProductPhoto {
   byteSize  Int
   width     Int
   height    Int
+  // Nulos solo mientras no se importe un WebP anterior a la fase 2.4.1.
+  data      Bytes?
+  sha256    String?
   updatedAt DateTime @updatedAt
   product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
 }

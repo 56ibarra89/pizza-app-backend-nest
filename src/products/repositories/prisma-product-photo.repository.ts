@@ -4,7 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import {
   ProductPhotoRepository,
   type PendingPhoto,
-  type ProductPhoto,
+  type ProductPhotoFile,
 } from '../interfaces/product-photo.repository';
 
 @Injectable()
@@ -61,26 +61,31 @@ export class PrismaProductPhotoRepository extends ProductPhotoRepository {
     }));
   }
 
-  async findVersion(productId: string) {
+  async findData(productId: string) {
     const photo = await this.prisma.productPhoto.findFirst({
       where: {
         productId,
         product: { deletedAt: null, category: { deletedAt: null } },
       },
-      select: { version: true },
+      select: { data: true },
     });
-    return photo?.version ?? null;
+    return photo?.data ? Buffer.from(photo.data) : null;
   }
 
-  async isReferenced(version: string) {
-    return !!(await this.prisma.productPhoto.findUnique({
+  async findDataByVersion(version: string) {
+    const photo = await this.prisma.productPhoto.findUnique({
       where: { version },
-      select: { productId: true },
-    }));
+      select: { data: true },
+    });
+    return photo?.data ? Buffer.from(photo.data) : null;
   }
 
-  replace(productId: string, photo: ProductPhoto | null) {
-    return this.prisma.$transaction(async (tx) => {
+  countWithoutData() {
+    return this.prisma.productPhoto.count({ where: { data: null } });
+  }
+
+  async replace(productId: string, photo: ProductPhotoFile | null) {
+    await this.prisma.$transaction(async (tx) => {
       // Bloquear también cuando aún no existe una fila de foto.
       const rows = await tx.$queryRaw<{ id: string }[]>`
         SELECT p.id FROM "Product" p JOIN "Category" c ON c.id = p."categoryId"
@@ -88,22 +93,19 @@ export class PrismaProductPhotoRepository extends ProductPhotoRepository {
         FOR UPDATE OF p
       `;
       if (!rows.length) throw new NotFoundException('Producto no encontrado');
-      const previous = await tx.productPhoto.findUnique({
-        where: { productId },
-        select: { version: true },
-      });
       if (photo) {
         await tx.productPhoto.upsert({
           where: { productId },
           create: { productId, ...photo },
           update: photo,
         });
-      } else if (previous) {
-        await tx.productPhoto.delete({ where: { productId } });
       } else {
-        return null;
+        const removed = await tx.productPhoto.deleteMany({
+          where: { productId },
+        });
+        if (!removed.count) return;
       }
-      // La versión y su publicación se confirman juntas, incluso sin internet.
+      // La foto, su versión y su publicación se confirman juntas, incluso sin internet.
       const version = photo?.version ?? null;
       await tx.productPhotoSync.upsert({
         where: { productId },
@@ -115,7 +117,6 @@ export class PrismaProductPhotoRepository extends ProductPhotoRepository {
           nextAttemptAt: new Date(),
         },
       });
-      return previous?.version ?? null;
     });
   }
 }

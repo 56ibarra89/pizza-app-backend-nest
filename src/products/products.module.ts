@@ -3,7 +3,7 @@ import { ProductsController } from './controllers/products.controller';
 import { ProductPhotoController } from './controllers/product-photo.controller';
 import { ProductPhotoRepository } from './interfaces/product-photo.repository';
 import { PrismaProductPhotoRepository } from './repositories/prisma-product-photo.repository';
-import { LocalProductPhotoStore } from './services/local-product-photo.store';
+import { ProductPhotoOptimizer } from './services/product-photo-optimizer';
 import { R2ProductPhotoStore } from './services/r2-product-photo.store';
 import { ProductPhotoSyncService } from './services/product-photo-sync.service';
 import { ProductPhotoService } from './services/product-photo.service';
@@ -16,7 +16,7 @@ import { PrismaProductsRepository } from './repositories/prisma-products.reposit
   providers: [
     ProductsService,
     ProductPhotoService,
-    LocalProductPhotoStore,
+    ProductPhotoOptimizer,
     R2ProductPhotoStore,
     ProductPhotoSyncService,
     { provide: ProductPhotoRepository, useClass: PrismaProductPhotoRepository },
@@ -25,6 +25,6 @@ import { PrismaProductsRepository } from './repositories/prisma-products.reposit
       useClass: PrismaProductsRepository,
     },
   ],
-  exports: [ProductsService],
+  exports: [ProductsService, ProductPhotoRepository],
 })
 export class ProductsModule {}
