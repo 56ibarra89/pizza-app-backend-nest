@@ -45,7 +45,7 @@ src/<dominio>/
   - Al emitir facturas, registrar gastos de caja (`CashExpense`) o cerrar turno (`Shift.close`), bloquea siempre la fila del turno (`SELECT id, status FROM "Shift" WHERE ... FOR UPDATE`) dentro de la transacción.
 - **Correlativos (`Correlativo`)**:
   - Consumo secuencial bajo bloqueo `FOR UPDATE`.
-  - Los correlativos automáticos mensuales (`AUTO-*`) vencidos por cambio de mes rotan automáticamente a `VENCIDO` y generan el del nuevo mes en la misma transacción; las resoluciones manuales vencidas lanzan `BadRequestException('El correlativo está VENCIDO')`.
+  - El servicio nunca crea rangos: sin uno `ACTIVO` registrado, al agotarse el autorizado o si el activo es un `AUTO-*` de versiones anteriores, rechaza la factura con el código `INVOICE_RANGE_REQUIRED`. Un rango vencido lanza `BadRequestException('El correlativo está VENCIDO')`.
 
 ### 3. Zona Horaria de Negocio (`America/Managua`)
 - **Nunca** utilices `new Date().toISOString().slice(0, 10)` ni `setHours(0, 0, 0, 0)` dependiente del servidor para calcular el inicio o fin del día comercial.

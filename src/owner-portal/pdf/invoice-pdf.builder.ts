@@ -3,6 +3,7 @@ import { getBusinessTimeZone } from '../../common/time/business-time.util';
 
 export interface InvoiceCompanyMetadata {
   businessName?: string;
+  ruc?: string;
   address?: string;
   phone?: string;
   ticketFooter?: string;
@@ -246,6 +247,9 @@ export function buildInvoicePdfDocumentLines(input: InvoicePdfInput): {
 
   // Encabezado comercial
   pushText(businessName.toUpperCase(), { font: 'F2', size: 15, lineGap: 18 });
+  if (company.ruc?.trim()) {
+    pushText(`RUC: ${company.ruc.trim()}`, { font: 'F1', size: 9, lineGap: 12 });
+  }
   if (company.address?.trim()) {
     pushText(company.address.trim(), { font: 'F1', size: 9, lineGap: 12 });
   }

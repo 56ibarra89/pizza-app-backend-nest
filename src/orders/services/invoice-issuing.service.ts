@@ -27,17 +27,11 @@ import type { OrderTotals } from '../types/order-totals';
 import type { ResolvedOrderPromotion } from '../types/order-promotion';
 import { isCouponExpired } from '../../promotions/mappers/promotions.mapper';
 import { extractCertificateSerialFromNote } from '../validators/order-certificate.validator';
-import {
-  getBusinessMonthEnd,
-  isBusinessDateExpired,
-} from '../../common/time/business-time.util';
+import { isBusinessDateExpired } from '../../common/time/business-time.util';
 import { acquireCorrelativoLock } from '../../common/database/correlativo-lock.util';
 import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 import { WriteAuthorityService } from '../../sync/services/write-authority.service';
-import {
-  formatInvoiceNumber,
-  getInvoiceMonthlyPrefix,
-} from '../../correlativos/validators/invoice-number';
+import { formatInvoiceNumber } from '../../correlativos/validators/invoice-number';
 
 interface IssueInvoiceParams {
   orderId: string;
@@ -53,12 +47,6 @@ interface IssueInvoiceParams {
   actorUsername?: string;
 }
 
-interface DgiConfig {
-  resolutionNumber?: string;
-  startNumber?: number | string;
-  endNumber?: number | string;
-}
-
 interface LockedCoupon {
   id: number;
   manualStatus: CuponManualStatus;
@@ -72,28 +60,6 @@ interface LockedCertificate {
   id: number;
   status: CertificadoStatus;
   deletedAt: Date | null;
-}
-
-function readDgiConfig(value: Prisma.JsonValue | null): DgiConfig {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return {};
-  }
-
-  return {
-    resolutionNumber:
-      typeof value.resolutionNumber === 'string'
-        ? value.resolutionNumber
-        : undefined,
-    startNumber:
-      typeof value.startNumber === 'number' ||
-      typeof value.startNumber === 'string'
-        ? value.startNumber
-        : undefined,
-    endNumber:
-      typeof value.endNumber === 'number' || typeof value.endNumber === 'string'
-        ? value.endNumber
-        : undefined,
-  };
 }
 
 @Injectable()
@@ -336,17 +302,18 @@ export class InvoiceIssuingService {
         FOR UPDATE
       `;
       correlativoId = lockedRows[0]?.id;
-      if (!correlativoId) {
-        const created = await this.createDefaultCorrelativo(tx, now);
-        correlativoId = created.id;
-      }
+      if (!correlativoId) throw await this.missingInvoiceRangeError(tx);
     }
 
-    let correlativo = await tx.correlativo.findUnique({
+    const correlativo = await tx.correlativo.findUnique({
       where: { id: correlativoId },
     });
     if (!correlativo) {
       throw new NotFoundException('No se pudo obtener el correlativo activo');
+    }
+    // Rangos que versiones anteriores creaban solas, sin autorización de la DGI.
+    if (/^AUTO-/i.test(correlativo.resolutionNumber ?? '')) {
+      throw await this.missingInvoiceRangeError(tx);
     }
 
     if (
@@ -359,11 +326,7 @@ export class InvoiceIssuingService {
         data: { status: CorrelativoStatus.VENCIDO },
       });
       await this.syncOutbox?.recordCorrelativoById(tx, expiredCorrelativoId, now);
-      if (!isContingency && /^AUTO-/i.test(correlativo.resolutionNumber ?? '')) {
-        correlativo = await this.createDefaultCorrelativo(tx, now);
-      } else {
-        throw new BadRequestException('El correlativo está VENCIDO');
-      }
+      throw new BadRequestException('El correlativo está VENCIDO');
     }
 
     const issuedNumber = correlativo.currentNumber;
@@ -749,37 +712,26 @@ export class InvoiceIssuingService {
     }
   }
 
-  private async createDefaultCorrelativo(
+  /** Sin un rango registrado no se factura: el sistema nunca inventa numeración fiscal. */
+  private async missingInvoiceRangeError(
     tx: Prisma.TransactionClient,
-    now: Date,
-  ) {
-    const prefix = getInvoiceMonthlyPrefix(now);
-    const dgiConfigRecord = await tx.appConfig.findUnique({
-      where: { id: 'dgi_resolution' },
-    });
-    const dgiConfig = readDgiConfig(dgiConfigRecord?.data ?? null);
-    const expirationDate = getBusinessMonthEnd(now);
-
-    const startNumber = Math.max(1, Number(dgiConfig.startNumber ?? 1));
-    const endNumber = Math.max(
-      startNumber,
-      Number(dgiConfig.endNumber ?? 99999),
-    );
-
-    return tx.correlativo.create({
-      data: {
+  ): Promise<BadRequestException> {
+    const latest = await tx.correlativo.findFirst({
+      where: {
         documentType: DocumentType.FACTURA,
-        resolutionNumber:
-          dgiConfig.resolutionNumber ?? `AUTO-${prefix.slice(0, -1)}`,
-        prefix,
-        startNumber,
-        endNumber,
-        currentNumber: startNumber,
-        issueDate: now,
-        expirationDate,
-        status: CorrelativoStatus.ACTIVO,
+        status: { not: CorrelativoStatus.RESERVADO },
       },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { status: true, resolutionNumber: true, endNumber: true },
+    });
+    const reason =
+      latest?.status === CorrelativoStatus.AGOTADO
+        ? `Se terminaron las facturas autorizadas de la resolución ${latest.resolutionNumber} (hasta el número ${latest.endNumber}).`
+        : 'No hay un rango de facturas autorizado activo.';
+    return new BadRequestException({
+      statusCode: 400,
+      code: 'INVOICE_RANGE_REQUIRED',
+      message: `${reason} Registra un rango autorizado en Correlativos Factura para seguir facturando.`,
     });
   }
-
 }

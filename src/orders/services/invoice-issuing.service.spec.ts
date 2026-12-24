@@ -349,72 +349,88 @@ describe('InvoiceIssuingService', () => {
     expect(dto.certificateSerials).toEqual(['CERT-01']);
   });
 
-  it('automatically rotates an expired AUTO-* monthly correlativo instead of failing', async () => {
-    let capturedOrderUpdate: unknown;
-    const tx = {
-      $queryRaw: jest
-        .fn()
-        .mockResolvedValueOnce([{ id: 'order-auto-1' }])
-        .mockResolvedValueOnce([{ id: 'corr-auto-old' }]),
-      order: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'order-auto-1',
-          status: 'PENDING',
-          cashierId: 'cashier-1',
-          cashierSnapshotName: 'Caja',
-          invoiceNumber: null,
-          pendingCertificateSerials: null,
-        }),
-        update: jest.fn((args: unknown) => {
-          capturedOrderUpdate = args;
-          return Promise.resolve({});
-        }),
-      },
-      shift: { findFirst: jest.fn().mockResolvedValue({ id: 'shift-open' }) },
-      appConfig: { findUnique: jest.fn().mockResolvedValue(null) },
-      correlativo: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'corr-auto-old',
-          prefix: 'JUN26-',
-          startNumber: 1,
-          currentNumber: 145,
-          endNumber: 99999,
-          expirationDate: new Date('2026-07-01T05:59:59.000Z'),
-          status: 'ACTIVO',
-          resolutionNumber: 'AUTO-JUN26',
-        }),
-        update: jest.fn().mockResolvedValue({}),
-        create: jest.fn().mockResolvedValue({
-          id: 'corr-auto-new',
-          prefix: 'NOV26-',
-          startNumber: 1,
-          currentNumber: 1,
-          endNumber: 99999,
-          expirationDate: new Date('2099-12-01T05:59:59.000Z'),
-          status: 'ACTIVO',
-          resolutionNumber: 'AUTO-NOV26',
-        }),
-      },
-      systemLog: { create: jest.fn().mockResolvedValue({}) },
+  describe('without an authorized invoice range', () => {
+    const issueWith = async (
+      activeRange: { resolutionNumber: string } | null,
+      latestRange: unknown,
+    ) => {
+      const tx = {
+        $queryRaw: jest
+          .fn()
+          .mockResolvedValueOnce([{ id: 'order-1' }])
+          .mockResolvedValueOnce(activeRange ? [{ id: 'range-1' }] : []),
+        order: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'order-1',
+            status: 'PENDING',
+            cashierId: 'cashier-1',
+            cashierSnapshotName: 'Caja',
+            invoiceNumber: null,
+            pendingCertificateSerials: null,
+          }),
+          update: jest.fn(),
+        },
+        shift: { findFirst: jest.fn().mockResolvedValue({ id: 'shift-open' }) },
+        correlativo: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'range-1',
+            prefix: 'DIC26-',
+            startNumber: 1,
+            currentNumber: 5,
+            endNumber: 99999,
+            expirationDate: new Date('2099-12-31T18:00:00.000Z'),
+            status: 'ACTIVO',
+            ...activeRange,
+          }),
+          findFirst: jest.fn().mockResolvedValue(latestRange),
+          create: jest.fn(),
+          update: jest.fn(),
+        },
+        systemLog: { create: jest.fn() },
+      };
+      const error: unknown = await new InvoiceIssuingService()
+        .issue(tx as never, {
+          orderId: 'order-1',
+          dto: {},
+          totals,
+          promotion: { source: 'none' },
+        })
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(tx.correlativo.create).not.toHaveBeenCalled();
+      expect(tx.correlativo.update).not.toHaveBeenCalled();
+      expect(tx.order.update).not.toHaveBeenCalled();
+      return (error as BadRequestException).getResponse();
     };
 
-    await new InvoiceIssuingService().issue(tx as never, {
-      orderId: 'order-auto-1',
-      dto: {},
-      totals,
-      promotion: { source: 'none' },
+    it('stops when the authorized invoices ran out', async () => {
+      await expect(
+        issueWith(null, {
+          status: 'AGOTADO',
+          resolutionNumber: 'RES-1',
+          endNumber: 500,
+        }),
+      ).resolves.toEqual({
+        statusCode: 400,
+        code: 'INVOICE_RANGE_REQUIRED',
+        message:
+          'Se terminaron las facturas autorizadas de la resolución RES-1 (hasta el número 500). Registra un rango autorizado en Correlativos Factura para seguir facturando.',
+      });
     });
 
-    expect(tx.correlativo.update).toHaveBeenCalledWith({
-      where: { id: 'corr-auto-old' },
-      data: { status: 'VENCIDO' },
+    it('stops when no range was ever registered', async () => {
+      await expect(issueWith(null, null)).resolves.toMatchObject({
+        code: 'INVOICE_RANGE_REQUIRED',
+        message:
+          'No hay un rango de facturas autorizado activo. Registra un rango autorizado en Correlativos Factura para seguir facturando.',
+      });
     });
-    expect(tx.correlativo.create).toHaveBeenCalledTimes(1);
-    expect(capturedOrderUpdate).toMatchObject({
-      data: {
-        status: 'PAID',
-        invoiceCorrelativoId: 'corr-auto-new',
-      },
+
+    it('does not use a range that an earlier version created on its own', async () => {
+      await expect(
+        issueWith({ resolutionNumber: 'AUTO-DIC26' }, { status: 'ACTIVO' }),
+      ).resolves.toMatchObject({ code: 'INVOICE_RANGE_REQUIRED' });
     });
   });
 });

@@ -85,7 +85,7 @@ pizza-app-backend-nest/
 | **Inmutabilidad Comercial** | Las órdenes en estado `PAID` o `CANCELLED` rechazan cualquier alteración de ítems, precios, cantidades o descuentos. |
 | **Cobro y Precios Snapshot** | Al facturar una orden existente (`InvoiceIssuingService`), se congelan los precios snapshot (`useSnapshotPrices: true`), se verifica concurrencia optimista (`expectedUpdatedAt`) y se bloquea la fila con `SELECT ... FOR UPDATE`. |
 | **Serialización de Turnos (`Shift`)** | Todo cobro de factura, gasto de caja (`CashExpense`) o arqueo/cierre (`Shift.close`) bloquea la fila del turno activo con `SELECT ... FOR UPDATE` para impedir condiciones de carrera. |
-| **Correlativos Fiscales** | Consumo secuencial bajo bloqueo pesimista `FOR UPDATE` con rotación mensual automática para series `AUTO-*`. |
+| **Correlativos Fiscales** | Consumo secuencial bajo bloqueo pesimista `FOR UPDATE` dentro del rango autorizado; sin un rango activo no se factura. |
 | **Certificados y Multidivisa** | Validación estricta de números de serie de certificados (`order-certificate.validator.ts`) y cuadre exacto `originalAmount * exchangeRate ≈ amount` (`USD`/`NIO`). |
 | **Zona Horaria Única** | Todos los cortes de día, turnos y reportes operan en `America/Managua` mediante [`business-time.util.ts`](src/common/time/business-time.util.ts). |
 | **Auditoría y Respaldos** | Cola de auditoría con respaldo en disco (`.jsonl`) si falla la BD, y restauración PostgreSQL transaccional (`psql --single-transaction -v ON_ERROR_STOP=1`). |
@@ -271,7 +271,7 @@ pizza-app-backend-nest/
 | **Commercial Immutability** | Orders in `PAID` or `CANCELLED` state reject any modification to line items, prices, quantities, or discounts. |
 | **Frozen Snapshot Pricing** | Finalizing an existing order (`InvoiceIssuingService`) enforces snapshot prices (`useSnapshotPrices: true`), validates optimistic concurrency (`expectedUpdatedAt`), and locks the row with `SELECT ... FOR UPDATE`. |
 | **Cash Shift Serialization** | Every invoice payment, cash expense (`CashExpense`), and shift closure (`Shift.close`) locks the active shift row (`SELECT ... FOR UPDATE`) to prevent race conditions. |
-| **Sequential Tax Correlatives** | Sequential invoice numbering under `FOR UPDATE` row locks with automatic monthly rollover for `AUTO-*` series. |
+| **Sequential Tax Correlatives** | Sequential invoice numbering under `FOR UPDATE` row locks within the authorized range; no active range means no invoicing. |
 | **Certificates & Multi-Currency** | Strict gift certificate serial validation (`order-certificate.validator.ts`) and exact `originalAmount * exchangeRate ≈ amount` reconciliation (`USD`/`NIO`). |
 | **Unified Business Timezone** | All daily bounds, shifts, and reports operate in `America/Managua` via [`business-time.util.ts`](src/common/time/business-time.util.ts). |
 | **Durable Audit & Backups** | Audit queue with on-disk `.jsonl` spool fallback during DB outages, and transactional PostgreSQL restore (`psql --single-transaction -v ON_ERROR_STOP=1`). |
