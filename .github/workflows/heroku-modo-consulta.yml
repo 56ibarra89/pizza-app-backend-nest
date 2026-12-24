@@ -1,0 +1,36 @@
+# Tarea temporal: deja la nube como réplica de consulta. Se retira después de usarla.
+name: Dejar Heroku en modo consulta
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/heroku-modo-consulta.yml']
+
+permissions: {}
+
+concurrency:
+  group: backend-heroku-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  configurar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: heroku-pruebas
+    steps:
+      - name: Cambiar tres variables sin mostrar la respuesta
+        shell: bash
+        env:
+          HEROKU_DEPLOY_TOKEN: ${{ secrets.HEROKU_DEPLOY_TOKEN }}
+        run: |
+          token="$(printf '%s' "$HEROKU_DEPLOY_TOKEN" | tr -d '\r\n')"
+          echo "::add-mask::$token"
+          # La respuesta incluye todas las claves de la aplicación: se descarta.
+          code="$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            curl --config - --silent --max-time 30 --output /dev/null --write-out '%{http_code}' \
+              --request PATCH https://api.heroku.com/apps/pizzatogo-api/config-vars \
+              --header 'Accept: application/vnd.heroku+json; version=3' \
+              --header 'Content-Type: application/json' \
+              --data '{"SYNC_ROLE":"receiver","SYNC_ORIGIN_ID":"heroku-cloud","CONTINGENCY_ACTIVATION_ENABLED":"true"}')"
+          echo "Heroku respondió $code"
+          [ "$code" = 200 ]
