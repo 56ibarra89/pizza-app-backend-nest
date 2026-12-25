@@ -108,6 +108,7 @@ describe('PrismaShiftsRepository.close', () => {
 
     return {
       repository,
+      transaction,
       shiftUpdate,
       systemLogCreate,
       orderFindMany,
@@ -323,6 +324,20 @@ describe('PrismaShiftsRepository.close', () => {
         where: { order: { shiftId: existingShift.id, status: 'PAID' } },
         _sum: { amount: true, commissionAmount: true },
       }),
+    );
+  });
+
+  it('suma las ventas después de bloquear el turno y sin una instantánea anterior a esa espera', async () => {
+    const { repository, transaction, queryRaw, paymentGroupBy } =
+      createHarness();
+
+    await repository.close({ ...closeParams, closingAmount: 1100 });
+
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+    });
+    expect(queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+      paymentGroupBy.mock.invocationCallOrder[0],
     );
   });
 

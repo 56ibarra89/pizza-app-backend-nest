@@ -42,7 +42,7 @@ src/<dominio>/
   - Al finalizar una orden existente, utiliza `useSnapshotPrices: true` en `OrderPricingService`, verifica `expectedUpdatedAt` y bloquea la orden con `SELECT id, "updatedAt" FROM "Order" WHERE id = ... FOR UPDATE`.
   - Sincroniza los precios facturados en `OrderItem` dentro de la misma transacción.
 - **Serialización con el Turno de Caja (`Shift`)**:
-  - Al emitir facturas, registrar gastos de caja (`CashExpense`) o cerrar turno (`Shift.close`), bloquea siempre la fila del turno (`SELECT id, status FROM "Shift" WHERE ... FOR UPDATE`) dentro de la transacción. La emisión de facturas usa `FOR NO KEY UPDATE`: la orden nueva ya comparte la fila del turno por su clave foránea y `FOR UPDATE` bloquearía entre sí las ventas simultáneas.
+  - Al emitir facturas, registrar gastos de caja (`CashExpense`) o cerrar turno (`Shift.close`), bloquea siempre la fila del turno (`SELECT id, status FROM "Shift" WHERE ... FOR UPDATE`) dentro de la transacción. La emisión de facturas usa `FOR NO KEY UPDATE`: la orden nueva ya comparte la fila del turno por su clave foránea y `FOR UPDATE` bloquearía entre sí las ventas simultáneas. El cierre usa `ReadCommitted` para sumar lo confirmado mientras esperaba el bloqueo; no lo cambies a `RepeatableRead` ni `Serializable`.
 - **Correlativos (`Correlativo`)**:
   - Consumo secuencial bajo bloqueo `FOR UPDATE`.
   - El servicio nunca crea rangos: sin uno `ACTIVO` registrado, al agotarse el autorizado o si el activo es un `AUTO-*` de versiones anteriores, rechaza la factura con el código `INVOICE_RANGE_REQUIRED`. Un rango vencido lanza `BadRequestException('El correlativo está VENCIDO')`.

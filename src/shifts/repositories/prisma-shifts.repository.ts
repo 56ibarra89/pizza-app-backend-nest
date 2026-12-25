@@ -461,9 +461,10 @@ export class PrismaShiftsRepository implements IShiftsRepository {
         await this.syncOutbox?.recordShiftById(tx, updated.id, 'CLOSE');
         return this.map(updated);
       },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-      },
+      // El bloqueo del turno espera a las ventas, anulaciones y gastos en curso.
+      // Con una instantánea fija (Serializable), las sumas posteriores no verían
+      // lo que esas operaciones acaban de confirmar.
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
   }
 
