@@ -1,8 +1,12 @@
 import * as path from 'node:path';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Prisma } from '@prisma/client';
 import { MAX_SYNC_BATCH_EVENTS } from '../dto/sync-batch.dto';
+import {
+  CloudConnectionStore,
+  type CloudConnection,
+} from './cloud-connection.store';
 
 export type SyncNodeRole = 'sender' | 'receiver' | 'bidirectional';
 export type PosOperationalMode =
@@ -15,7 +19,45 @@ export type PosOperationalMode =
 
 @Injectable()
 export class SyncConfigService {
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() private readonly cloudConnection?: CloudConnectionStore,
+  ) {}
+
+  /** Lo configurado desde el programa prevalece sobre SYNC_REMOTE_URL y SYNC_SHARED_TOKEN. */
+  private getProgramConnection(): CloudConnection | null {
+    if (this.getRole() !== 'sender' || this.isCatalogOnly()) return null;
+    return this.cloudConnection?.get() ?? null;
+  }
+
+  isLocalOnly(): boolean {
+    return this.getProgramConnection()?.mode === 'LOCAL_ONLY';
+  }
+
+  isCloudConnectionUnreadable(): boolean {
+    return (
+      this.getRole() === 'sender' &&
+      !this.isCatalogOnly() &&
+      (this.cloudConnection?.isUnreadable() ?? false)
+    );
+  }
+
+  /**
+   * Sin nube, la cola crecería sin destino: al conectar una se envían los datos completos.
+   * Sólo se conservan las eliminaciones, que no podrían reconstruirse después.
+   */
+  capturesOnlyDeletions(): boolean {
+    return this.isLocalOnly();
+  }
+
+  /** Tramo de la cola que corresponde a la nube actual. */
+  getCloudSequenceBase(): { afterSequence: number; baseSequence: number } {
+    const connection = this.getProgramConnection();
+    return {
+      afterSequence: connection?.afterSequence ?? 0,
+      baseSequence: connection?.baseSequence ?? 0,
+    };
+  }
 
   getRole(): SyncNodeRole {
     const raw = (
@@ -140,6 +182,9 @@ export class SyncConfigService {
   }
 
   getRemoteBaseUrl(): string | null {
+    if (this.isLocalOnly() || this.isCloudConnectionUnreadable()) return null;
+    const connection = this.getProgramConnection();
+    if (connection?.url) return this.validateRemoteUrl(connection.url);
     const raw = (
       this.config.get<string>('SYNC_REMOTE_URL') ||
       process.env.SYNC_REMOTE_URL ||
@@ -148,7 +193,7 @@ export class SyncConfigService {
     return this.validateRemoteUrl(raw);
   }
 
-  private validateRemoteUrl(raw: string): string | null {
+  validateRemoteUrl(raw: string): string | null {
     if (!raw) return null;
     const parsed = new URL(raw);
     const allowInsecureLocal =
@@ -176,6 +221,7 @@ export class SyncConfigService {
 
   getSharedToken(): string | null {
     const token = (
+      this.getProgramConnection()?.token ||
       this.config.get<string>('SYNC_SHARED_TOKEN') ||
       process.env.SYNC_SHARED_TOKEN ||
       ''

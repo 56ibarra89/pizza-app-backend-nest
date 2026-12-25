@@ -1,4 +1,9 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { SyncOutboxStatus } from '@prisma/client';
 import { PinHasherService } from '../../common/security/pin-hasher.service';
@@ -98,6 +103,31 @@ export class SyncSenderService {
       lastError: this.lastError,
       isFlushing: this.isFlushing,
     };
+  }
+
+  /** Detiene el envío mientras cambia la nube de destino, para no mezclar lotes entre ambas. */
+  async runWithSendingPaused<T>(
+    action: () => Promise<T>,
+    timeoutMs = 50_000,
+  ): Promise<T> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.isFlushing) {
+      if (Date.now() >= deadline) {
+        throw new ServiceUnavailableException(
+          'Hay un envío en curso hacia la nube. Intenta de nuevo en un minuto.',
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    this.isFlushing = true;
+    try {
+      const result = await action();
+      this.consecutiveFailures = 0;
+      this.lastError = null;
+      return result;
+    } finally {
+      this.isFlushing = false;
+    }
   }
 
   @Cron('*/15 * * * * *')
@@ -326,6 +356,8 @@ export class SyncSenderService {
     }>,
   ): Promise<SyncEventEnvelopeDto[]> {
     const envelopes: SyncEventEnvelopeDto[] = [];
+    const { afterSequence, baseSequence } =
+      this.syncConfig.getCloudSequenceBase();
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
@@ -339,12 +371,18 @@ export class SyncSenderService {
             ...this.syncConfig.getOutboxScope(),
             originId,
             generation,
-            sequenceNumber: { lt: row.sequenceNumber },
+            sequenceNumber: {
+              gt: BigInt(afterSequence),
+              lt: row.sequenceNumber,
+            },
           },
           orderBy: { sequenceNumber: 'desc' },
           select: { sequenceNumber: true },
         });
-        prevSeq = predecessor ? Number(predecessor.sequenceNumber) : null;
+        // El primer evento para una nube nueva continúa desde lo que ella ya tenía.
+        prevSeq = predecessor
+          ? Number(predecessor.sequenceNumber)
+          : baseSequence || null;
       }
 
       envelopes.push({

@@ -1,6 +1,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { SyncOutboxStatus } from '@prisma/client';
+import { PinHasherService } from '../../common/security/pin-hasher.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import type { SyncReceiverProfileDto } from '../dto/cloud-connection.dto';
 import type {
   SyncFreshnessStatus,
   SyncPeerStatusDto,
@@ -8,6 +10,7 @@ import type {
   SyncSenderHealth,
   SyncStatusResponseDto,
 } from '../dto/sync-status.dto';
+import { SYNC_ENTITY_TYPES } from '../entities/sync-payload.types';
 import {
   advanceCheckpointWatermark,
   parsePendingGapState,
@@ -74,7 +77,39 @@ export class SyncStatusService {
     private readonly syncConfig: SyncConfigService,
     private readonly sender: SyncSenderService,
     @Optional() private readonly writeAuthority?: WriteAuthorityService,
+    @Optional() private readonly pinHasher?: PinHasherService,
   ) {}
+
+  async getReceiverProfile(
+    originId: string,
+    generation: number,
+  ): Promise<SyncReceiverProfileDto> {
+    const [checkpoints, order] = await Promise.all([
+      this.getCheckpoints(),
+      this.prisma.order.findFirst({ select: { id: true } }),
+    ]);
+    const checkpoint = checkpoints.find(
+      (item) => item.originId === originId && item.generation === generation,
+    );
+    const authority = this.writeAuthority?.getSnapshot();
+    return {
+      nodeOriginId: this.syncConfig.getOriginId(),
+      operationalMode:
+        authority?.operationalMode ?? this.syncConfig.getOperationalMode(),
+      writeEnabled: authority?.writeEnabled ?? false,
+      activeOriginId: authority?.activeOriginId ?? null,
+      generation: authority?.generation ?? this.syncConfig.getGeneration(),
+      supportedEntityTypes: [...SYNC_ENTITY_TYPES],
+      pinPepperFingerprint: this.pinHasher?.pepperFingerprint() ?? null,
+      checkpoint: checkpoint
+        ? {
+            contiguousSequence: checkpoint.contiguousSequence,
+            highestSequenceSeen: checkpoint.highestSequenceSeen,
+          }
+        : null,
+      hasOrders: order !== null,
+    };
+  }
 
   /** Sólo el local conoce la dirección de la nube; en la nube responde `configured: false`. */
   async getPeerStatus(): Promise<SyncPeerStatusDto> {

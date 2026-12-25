@@ -5,6 +5,7 @@ import {
   HttpCode,
   HttpStatus,
   Optional,
+  ParseIntPipe,
   Post,
   Query,
   ServiceUnavailableException,
@@ -24,6 +25,7 @@ import {
   ReceiveSyncBatchDto,
   ReceiveSyncBatchResponseDto,
 } from '../dto/sync-batch.dto';
+import type { SyncReceiverProfileDto } from '../dto/cloud-connection.dto';
 import type {
   SyncPeerStatusDto,
   SyncRemoteCheckpointDto,
@@ -88,6 +90,18 @@ export class SyncController {
       generation: snap?.generation ?? 1,
       serverTimestamp: new Date().toISOString(),
     };
+  }
+
+  /** Permite a un servidor local comprobar esta nube antes de conectarse a ella. */
+  @Public()
+  @SkipThrottle()
+  @UseGuards(SyncAuthGuard)
+  @Get('receiver-profile')
+  getReceiverProfile(
+    @Query('originId') originId: string,
+    @Query('generation', ParseIntPipe) generation: number,
+  ): Promise<SyncReceiverProfileDto> {
+    return this.status.getReceiverProfile(originId, generation);
   }
 
   @Public()

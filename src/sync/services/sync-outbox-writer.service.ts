@@ -110,6 +110,12 @@ export class SyncOutboxWriterService {
       payload: unknown;
     },
   ): Promise<void> {
+    if (
+      params.operation !== 'DELETE' &&
+      this.syncConfig.capturesOnlyDeletions?.()
+    ) {
+      return;
+    }
     await tx.syncOutboxEvent.create({
       data: {
         originId: this.syncConfig.getOriginId(),

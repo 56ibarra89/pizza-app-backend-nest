@@ -14,9 +14,10 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import type {
-  SyncEntityType,
-  SyncOperationType,
+import {
+  SYNC_ENTITY_TYPES,
+  type SyncEntityType,
+  type SyncOperationType,
 } from '../entities/sync-payload.types';
 
 export const MAX_SYNC_BATCH_EVENTS = 200;
@@ -40,21 +41,7 @@ export class SyncEventEnvelopeDto {
   @Max(1)
   schemaVersion!: number;
 
-  @IsIn([
-    'ORDER',
-    'SHIFT',
-    'CASH_EXPENSE',
-    'CORRELATIVO',
-    'KITCHEN',
-    'CATEGORY',
-    'PRODUCT',
-    'MESA',
-    'APP_CONFIG',
-    'PROMOTION',
-    'ACCESS_ROLE',
-    'USER',
-    'CUSTOMER',
-  ])
+  @IsIn(SYNC_ENTITY_TYPES)
   entityType!: SyncEntityType;
 
   @IsString()

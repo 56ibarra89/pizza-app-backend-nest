@@ -2,20 +2,23 @@ import type { UserRole, WeekDay } from '@prisma/client';
 
 export const SYNC_CONTRACT_VERSION = 1;
 
-export type SyncEntityType =
-  | 'ORDER'
-  | 'SHIFT'
-  | 'CASH_EXPENSE'
-  | 'CORRELATIVO'
-  | 'KITCHEN'
-  | 'CATEGORY'
-  | 'PRODUCT'
-  | 'MESA'
-  | 'APP_CONFIG'
-  | 'PROMOTION'
-  | 'ACCESS_ROLE'
-  | 'USER'
-  | 'CUSTOMER';
+export const SYNC_ENTITY_TYPES = [
+  'ORDER',
+  'SHIFT',
+  'CASH_EXPENSE',
+  'CORRELATIVO',
+  'KITCHEN',
+  'CATEGORY',
+  'PRODUCT',
+  'MESA',
+  'APP_CONFIG',
+  'PROMOTION',
+  'ACCESS_ROLE',
+  'USER',
+  'CUSTOMER',
+] as const;
+
+export type SyncEntityType = (typeof SYNC_ENTITY_TYPES)[number];
 
 export type SyncOperationType =
   | 'UPSERT'

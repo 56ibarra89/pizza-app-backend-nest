@@ -317,9 +317,11 @@ export class WriteAuthorityService implements OnModuleInit {
       return this.getSnapshot();
     }
 
-    // 5. Nodo local con sincronización remota configurada: al REINICIAR verifica si Heroku tomó la autoridad
+    // 5. Nodo local con sincronización remota configurada: al REINICIAR verifica si Heroku tomó la autoridad.
+    // Una conexión guardada que no puede leerse también requiere confirmación: podría haber una nube activa.
     if (
-      this.syncConfig.isSenderEnabled() &&
+      (this.syncConfig.isSenderEnabled() ||
+        this.syncConfig.isCloudConnectionUnreadable?.()) &&
       !this.syncConfig.isCatalogOnly() &&
       !options?.skipRemoteProbe
     ) {
