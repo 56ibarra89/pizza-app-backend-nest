@@ -1,8 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { SyncOutboxStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import type {
   SyncFreshnessStatus,
+  SyncPeerStatusDto,
   SyncRemoteCheckpointDto,
   SyncSenderHealth,
   SyncStatusResponseDto,
@@ -13,6 +14,10 @@ import {
 } from '../validators/sync-gap-detector';
 import { SyncConfigService } from './sync-config.service';
 import { SyncSenderService } from './sync-sender.service';
+import { WriteAuthorityService } from './write-authority.service';
+
+// La nube puede tardar en despertar tras un período sin uso.
+const PEER_PROBE_TIMEOUT_MS = 20_000;
 
 export function evaluateCheckpointFreshness(params: {
   lastBatchReceivedAt: Date | null;
@@ -68,7 +73,29 @@ export class SyncStatusService {
     private readonly prisma: PrismaService,
     private readonly syncConfig: SyncConfigService,
     private readonly sender: SyncSenderService,
+    @Optional() private readonly writeAuthority?: WriteAuthorityService,
   ) {}
+
+  /** Sólo el local conoce la dirección de la nube; en la nube responde `configured: false`. */
+  async getPeerStatus(): Promise<SyncPeerStatusDto> {
+    const configured = Boolean(
+      this.writeAuthority &&
+      this.syncConfig.getRemoteBaseUrl() &&
+      this.syncConfig.getSharedToken(),
+    );
+    const remote = configured
+      ? await this.writeAuthority
+          ?.probeRemoteAuthority(PEER_PROBE_TIMEOUT_MS)
+          .catch(() => null)
+      : null;
+    return {
+      configured,
+      reachable: Boolean(remote),
+      operationalMode: remote?.operationalMode ?? null,
+      writeEnabled: remote?.writeEnabled ?? null,
+      checkedAt: new Date().toISOString(),
+    };
+  }
 
   async getCheckpoints(now = new Date()): Promise<SyncRemoteCheckpointDto[]> {
     const rows = await this.prisma.syncOriginCheckpoint.findMany({

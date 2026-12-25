@@ -25,6 +25,7 @@ import {
   ReceiveSyncBatchResponseDto,
 } from '../dto/sync-batch.dto';
 import type {
+  SyncPeerStatusDto,
   SyncRemoteCheckpointDto,
   SyncStatusResponseDto,
 } from '../dto/sync-status.dto';
@@ -124,6 +125,13 @@ export class SyncController {
   @Get('status')
   getStatus(): Promise<SyncStatusResponseDto> {
     return this.status.getStatus();
+  }
+
+  @Roles(UserRoleDto.admin)
+  @Permissions('settings.read')
+  @Get('peer')
+  getPeerStatus(): Promise<SyncPeerStatusDto> {
+    return this.status.getPeerStatus();
   }
 
   @Roles(UserRoleDto.admin)

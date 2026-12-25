@@ -40,6 +40,7 @@ import {
   type CashExpenseSyncPayloadV1,
   type CategorySyncPayloadV1,
   type CorrelativoSyncPayloadV1,
+  type CustomerSyncPayloadV1,
   type CustomerSyncSummaryV1,
   type KitchenSyncPayloadV1,
   type MesaSyncPayloadV1,
@@ -324,14 +325,20 @@ export class SyncReceiverService {
     );
   }
 
-  // Los errores de Prisma pueden incluir los argumentos; en usuarios contienen credenciales.
+  // Los errores de Prisma pueden incluir los argumentos: credenciales de usuarios o datos de clientes.
   private describeEventError(entityType: string, err: unknown): string {
-    if (entityType === 'USER' && !(err instanceof HttpException)) {
+    const privateEntity =
+      entityType === 'USER'
+        ? 'usuario'
+        : entityType === 'CUSTOMER'
+          ? 'cliente'
+          : null;
+    if (privateEntity && !(err instanceof HttpException)) {
       const code =
         err instanceof Prisma.PrismaClientKnownRequestError
           ? ` (${err.code})`
           : '';
-      return `No se pudo aplicar el usuario en el servidor destino${code}.`;
+      return `No se pudo aplicar el ${privateEntity} en el servidor destino${code}.`;
     }
     return err instanceof Error ? err.message : 'Error aplicando evento';
   }
@@ -528,6 +535,14 @@ export class SyncReceiverService {
               tx,
               event.operation,
               event.payload as unknown as UserSyncPayloadV1,
+              { originId, generation, sequenceNumber: seqBig, versionAt },
+            );
+            break;
+          case 'CUSTOMER':
+            await this.applyCustomer(
+              tx,
+              event.operation,
+              event.payload as unknown as CustomerSyncPayloadV1,
               { originId, generation, sequenceNumber: seqBig, versionAt },
             );
             break;
@@ -2005,6 +2020,65 @@ export class SyncReceiverService {
     await this.recordEntityVersion(tx, {
       entityType: 'ACCESS_ROLE',
       entityId: payload.code,
+      ...meta,
+    });
+  }
+
+  private async applyCustomer(
+    tx: Prisma.TransactionClient,
+    operation: string,
+    payload: CustomerSyncPayloadV1,
+    meta: {
+      originId: string;
+      generation: number;
+      sequenceNumber: bigint;
+      versionAt: Date;
+    },
+  ): Promise<void> {
+    if (!payload?.id) {
+      throw new BadRequestException('Customer payload sin id');
+    }
+    const customerId = payload.id;
+    if (operation === 'DELETE') {
+      await tx.customer.deleteMany({ where: { id: customerId } });
+    } else {
+      const common = {
+        name: payload.name,
+        phone: payload.phone,
+        createdAt: reqDate(payload.createdAt, 'customer.createdAt'),
+        updatedAt: reqDate(payload.updatedAt, 'customer.updatedAt'),
+      };
+      await tx.customer.upsert({
+        where: { id: customerId },
+        create: { id: customerId, ...common },
+        update: common,
+      });
+      await tx.customerPhone.deleteMany({ where: { customerId } });
+      await tx.customerPhone.createMany({
+        data: payload.phones.map((item) => ({
+          id: item.id,
+          customerId,
+          phone: item.phone,
+          isDefault: item.isDefault,
+          lastUsed: reqDate(item.lastUsed, 'customerPhone.lastUsed'),
+          createdAt: reqDate(item.createdAt, 'customerPhone.createdAt'),
+        })),
+      });
+      await tx.customerAddress.deleteMany({ where: { customerId } });
+      await tx.customerAddress.createMany({
+        data: payload.addresses.map((item) => ({
+          id: item.id,
+          customerId,
+          address: item.address,
+          isDefault: item.isDefault,
+          lastUsed: reqDate(item.lastUsed, 'customerAddress.lastUsed'),
+          createdAt: reqDate(item.createdAt, 'customerAddress.createdAt'),
+        })),
+      });
+    }
+    await this.recordEntityVersion(tx, {
+      entityType: 'CUSTOMER',
+      entityId: customerId,
       ...meta,
     });
   }

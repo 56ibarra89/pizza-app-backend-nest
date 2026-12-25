@@ -1,5 +1,6 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { ConflictException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
 import type { ICustomersRepository } from '../interfaces/customers.repository';
 import type { CustomerEntity } from '../entities/customer.entity';
 import type { UpdateCustomerDto } from '../dto/update-customer.dto';
@@ -15,7 +16,10 @@ const CUSTOMER_INCLUDE = {
 
 @Injectable()
 export class PrismaCustomersRepository implements ICustomersRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+  ) {}
 
   async getPage(page: number, limit: number, query = '') {
     const q = query.trim();
@@ -162,32 +166,36 @@ export class PrismaCustomersRepository implements ICustomersRepository {
     const normalizedAddresses = this.normalizeAddressList(rawAddresses);
     const now = new Date();
 
-    const created = await this.prisma.customer.create({
-      data: {
-        name: cleanName,
-        phone: primaryPhone,
-        phones:
-          normalizedPhones.length > 0
-            ? {
-                create: normalizedPhones.map((p) => ({
-                  phone: p.phone,
-                  isDefault: p.isDefault,
-                  lastUsed: now,
-                })),
-              }
-            : undefined,
-        addresses:
-          normalizedAddresses.length > 0
-            ? {
-                create: normalizedAddresses.map((a) => ({
-                  address: a.address,
-                  isDefault: a.isDefault,
-                  lastUsed: now,
-                })),
-              }
-            : undefined,
-      },
-      include: CUSTOMER_INCLUDE,
+    const created = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.customer.create({
+        data: {
+          name: cleanName,
+          phone: primaryPhone,
+          phones:
+            normalizedPhones.length > 0
+              ? {
+                  create: normalizedPhones.map((p) => ({
+                    phone: p.phone,
+                    isDefault: p.isDefault,
+                    lastUsed: now,
+                  })),
+                }
+              : undefined,
+          addresses:
+            normalizedAddresses.length > 0
+              ? {
+                  create: normalizedAddresses.map((a) => ({
+                    address: a.address,
+                    isDefault: a.isDefault,
+                    lastUsed: now,
+                  })),
+                }
+              : undefined,
+        },
+        include: CUSTOMER_INCLUDE,
+      });
+      await this.syncOutbox?.recordCustomerById(tx, row.id);
+      return row;
     });
 
     return this.mapCustomer(created);
@@ -382,6 +390,8 @@ export class PrismaCustomersRepository implements ICustomersRepository {
         }
       }
 
+      await this.syncOutbox?.recordCustomerById(tx, id);
+
       const reloaded = await tx.customer.findUniqueOrThrow({
         where: { id },
         include: CUSTOMER_INCLUDE,
@@ -392,7 +402,10 @@ export class PrismaCustomersRepository implements ICustomersRepository {
   }
 
   async deleteById(id: string): Promise<void> {
-    await this.prisma.customer.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.customer.delete({ where: { id } });
+      await this.syncOutbox?.recordCustomerDeletion(tx, id);
+    });
   }
 
   private mapCustomer(c: {

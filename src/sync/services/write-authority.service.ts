@@ -45,6 +45,7 @@ export type IsolationConfirmationMethod =
 
 export interface RemoteAuthorityProbe {
   operationalMode: PosOperationalMode;
+  writeEnabled?: boolean;
   activeOriginId: string | null;
   generation: number;
 }
@@ -447,7 +448,9 @@ export class WriteAuthorityService implements OnModuleInit {
     }
   }
 
-  private async probeRemoteAuthority(): Promise<RemoteAuthorityProbe> {
+  async probeRemoteAuthority(
+    timeoutMs = this.syncConfig.getStartupAuthorityProbeTimeoutMs(),
+  ): Promise<RemoteAuthorityProbe> {
     const baseUrl = this.syncConfig.getRemoteBaseUrl();
     const token = this.syncConfig.getSharedToken();
     if (!baseUrl || !token) {
@@ -456,9 +459,7 @@ export class WriteAuthorityService implements OnModuleInit {
     const response = await fetch(`${baseUrl}/sync/authority-probe`, {
       method: 'GET',
       redirect: 'error',
-      signal: AbortSignal.timeout(
-        this.syncConfig.getStartupAuthorityProbeTimeoutMs(),
-      ),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${token}`,

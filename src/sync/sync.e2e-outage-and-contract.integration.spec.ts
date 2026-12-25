@@ -614,6 +614,17 @@ describe('Fase 3 Sync Outage, Lost-ACK, Restart & HTTP Contract Integration', ()
       .set('x-test-permissions', 'settings.read');
     expect(okStatus.status).toBe(200);
     expect(okStatus.body.role).toBe('receiver');
+
+    const peer = (role: string, permission: string) =>
+      request(herokuApp.getHttpServer())
+        .get('/sync/peer')
+        .set('x-test-role', role)
+        .set('x-test-permissions', permission);
+    expect((await peer('cajero', 'settings.read')).status).toBe(403);
+    expect((await peer('admin', 'products.read')).status).toBe(403);
+    const okPeer = await peer('admin', 'settings.read');
+    expect(okPeer.status).toBe(200);
+    expect(okPeer.body).toMatchObject({ configured: false, reachable: false });
   });
 
   it('supera corte de 2h, reinicio, hueco de rollback PG y pérdida de confirmación HTTP sin duplicados', async () => {

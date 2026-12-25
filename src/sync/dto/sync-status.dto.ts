@@ -44,6 +44,15 @@ export interface SyncRemoteCheckpointDto {
   lastErrorAt: string | null;
 }
 
+/** Estado del servidor remoto, consultado en el momento por el servidor que envía. */
+export interface SyncPeerStatusDto {
+  configured: boolean;
+  reachable: boolean;
+  operationalMode: string | null;
+  writeEnabled: boolean | null;
+  checkedAt: string;
+}
+
 export interface SyncStatusResponseDto {
   role: 'sender' | 'receiver' | 'bidirectional';
   serverTimestamp: string;

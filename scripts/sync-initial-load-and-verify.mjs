@@ -335,6 +335,7 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
         coupons,
         certificates,
         correlativos,
+        customers,
         shifts,
         expenses,
         orders,
@@ -397,6 +398,10 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
           orderBy: { id: "asc" },
         }),
         tx.correlativo.findMany({ orderBy: { createdAt: "asc" } }),
+        tx.customer.findMany({
+          include: { phones: true, addresses: true },
+          orderBy: { createdAt: "asc" },
+        }),
         tx.shift.findMany({
           where: {
             OR: [{ startTime: { gte: sinceDate } }, { status: "OPEN" }],
@@ -797,6 +802,35 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
         });
       }
 
+      for (const c of customers) {
+        const contact = (item) => ({
+          id: item.id,
+          isDefault: item.isDefault,
+          lastUsed: item.lastUsed.toISOString(),
+          createdAt: item.createdAt.toISOString(),
+        });
+        outboxRows.push({
+          id: buildDeterministicInitialEventId(originId, generation, "CUSTOMER", c.id, c.updatedAt),
+          originId,
+          generation,
+          schemaVersion: 1,
+          entityType: "CUSTOMER",
+          entityId: c.id,
+          operation: "UPSERT",
+          entityVersionAt: c.updatedAt,
+          businessDate: toManaguaBusinessDate(c.updatedAt),
+          payload: {
+            id: c.id,
+            name: c.name,
+            phone: c.phone,
+            createdAt: c.createdAt.toISOString(),
+            updatedAt: c.updatedAt.toISOString(),
+            phones: c.phones.map((p) => ({ ...contact(p), phone: p.phone })),
+            addresses: c.addresses.map((a) => ({ ...contact(a), address: a.address })),
+          },
+        });
+      }
+
       for (const s of shifts) {
         outboxRows.push({
           id: buildDeterministicInitialEventId(
@@ -1045,6 +1079,7 @@ async function enqueueConsistentHistorySnapshot(prisma, { sinceDate, originId, g
             coupons.length +
             certificates.length,
           correlativos: correlativos.length,
+          customers: customers.length,
           shifts: shifts.length,
           expenses: expenses.length,
           orders: orders.length,
@@ -1157,7 +1192,7 @@ async function main() {
         `Ventana desde: ${sinceDate.toISOString()} (${months} meses) | Origen: ${originId}@g${generation}`,
       );
       console.log(
-        `Escaneados -> Correlativos: ${result.scanned.correlativos}, Turnos: ${result.scanned.shifts}, Gastos: ${result.scanned.expenses}, Pedidos: ${result.scanned.orders}, Usuarios: ${result.scanned.users}, Roles: ${result.scanned.accessRoles}`,
+        `Escaneados -> Correlativos: ${result.scanned.correlativos}, Turnos: ${result.scanned.shifts}, Gastos: ${result.scanned.expenses}, Pedidos: ${result.scanned.orders}, Usuarios: ${result.scanned.users}, Roles: ${result.scanned.accessRoles}, Clientes: ${result.scanned.customers}`,
       );
       console.log(`Eventos nuevos insertados en cola: ${result.enqueuedCount}`);
     } finally {

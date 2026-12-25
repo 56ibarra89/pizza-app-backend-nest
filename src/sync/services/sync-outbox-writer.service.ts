@@ -9,6 +9,7 @@ import {
   type CashExpenseSyncPayloadV1,
   type CategorySyncPayloadV1,
   type CorrelativoSyncPayloadV1,
+  type CustomerSyncPayloadV1,
   type KitchenSyncPayloadV1,
   type MesaSyncPayloadV1,
   type OrderDeleteSyncPayloadV1,
@@ -941,6 +942,69 @@ export class SyncOutboxWriterService {
       entityVersionAt: updatedAt,
       businessDateRef: updatedAt,
       payload,
+    });
+  }
+
+  // La versión es la hora del cambio: teléfonos y direcciones no modifican Customer.updatedAt.
+  async recordCustomerById(
+    tx: OutboxCapableClient | undefined,
+    customerId: string,
+  ): Promise<void> {
+    if (!this.canRecord(tx) || typeof tx.customer?.findUnique !== 'function') {
+      return;
+    }
+    const row = await tx.customer.findUnique({
+      where: { id: customerId },
+      include: { phones: true, addresses: true },
+    });
+    if (!row) return;
+    const changedAt = new Date();
+    const contact = (item: {
+      id: string;
+      isDefault: boolean;
+      lastUsed: Date;
+      createdAt: Date;
+    }) => ({
+      id: item.id,
+      isDefault: item.isDefault,
+      lastUsed: item.lastUsed.toISOString(),
+      createdAt: item.createdAt.toISOString(),
+    });
+    const payload: CustomerSyncPayloadV1 = {
+      id: row.id,
+      name: row.name,
+      phone: row.phone,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      phones: row.phones.map((p) => ({ ...contact(p), phone: p.phone })),
+      addresses: row.addresses.map((a) => ({
+        ...contact(a),
+        address: a.address,
+      })),
+    };
+    await this.enqueue(tx, {
+      entityType: 'CUSTOMER',
+      entityId: row.id,
+      operation: 'UPSERT',
+      entityVersionAt: changedAt,
+      businessDateRef: changedAt,
+      payload,
+    });
+  }
+
+  async recordCustomerDeletion(
+    tx: OutboxCapableClient | undefined,
+    customerId: string,
+  ): Promise<void> {
+    if (!this.canRecord(tx)) return;
+    const deletedAt = new Date();
+    await this.enqueue(tx, {
+      entityType: 'CUSTOMER',
+      entityId: customerId,
+      operation: 'DELETE',
+      entityVersionAt: deletedAt,
+      businessDateRef: deletedAt,
+      payload: { id: customerId, deleted: true },
     });
   }
 

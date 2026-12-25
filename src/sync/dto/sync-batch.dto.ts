@@ -53,6 +53,7 @@ export class SyncEventEnvelopeDto {
     'PROMOTION',
     'ACCESS_ROLE',
     'USER',
+    'CUSTOMER',
   ])
   entityType!: SyncEntityType;
 

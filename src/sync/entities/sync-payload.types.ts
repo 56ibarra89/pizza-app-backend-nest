@@ -14,7 +14,8 @@ export type SyncEntityType =
   | 'APP_CONFIG'
   | 'PROMOTION'
   | 'ACCESS_ROLE'
-  | 'USER';
+  | 'USER'
+  | 'CUSTOMER';
 
 export type SyncOperationType =
   | 'UPSERT'
@@ -143,6 +144,18 @@ export interface CustomerSyncSummaryV1 {
   phone: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomerContactSyncV1 {
+  id: string;
+  isDefault: boolean;
+  lastUsed: string;
+  createdAt: string;
+}
+
+export interface CustomerSyncPayloadV1 extends CustomerSyncSummaryV1 {
+  phones: Array<CustomerContactSyncV1 & { phone: string }>;
+  addresses: Array<CustomerContactSyncV1 & { address: string }>;
 }
 
 export interface OrderSyncPayloadV1 {
