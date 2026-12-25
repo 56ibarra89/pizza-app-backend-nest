@@ -510,11 +510,14 @@ export class InvoiceIssuingService {
       );
     }
     if (typeof tx.$executeRaw === 'function') {
+      // La orden recién creada ya comparte la fila del turno por su clave foránea.
+      // FOR UPDATE chocaría con otra venta simultánea (deadlock); FOR NO KEY UPDATE
+      // no, y sigue esperando al cierre de turno y a los gastos de caja.
       const lockedCount = await tx.$executeRaw`
         SELECT id
         FROM "Shift"
         WHERE id = ${activeShift.id} AND status = 'OPEN'::"ShiftStatus"
-        FOR UPDATE
+        FOR NO KEY UPDATE
       `;
       if (typeof lockedCount === 'number' && lockedCount === 0) {
         throw new BadRequestException(

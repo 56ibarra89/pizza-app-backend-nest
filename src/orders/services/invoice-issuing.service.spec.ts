@@ -12,6 +12,36 @@ describe('InvoiceIssuingService', () => {
     total: 103.5,
   };
 
+  it('bloquea el turno sin chocar con las órdenes que otras ventas acaban de crear', async () => {
+    const executeRaw = jest.fn().mockResolvedValue(0);
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValueOnce([{ id: 'order-1' }]),
+      $executeRaw: executeRaw,
+      order: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'order-1',
+          status: 'PENDING',
+          shiftId: 'shift-open',
+          invoiceNumber: null,
+          pendingCertificateSerials: [],
+        }),
+      },
+      shift: { findFirst: jest.fn().mockResolvedValue({ id: 'shift-open' }) },
+    };
+
+    await expect(
+      new InvoiceIssuingService().issue(tx as never, {
+        orderId: 'order-1',
+        dto: {},
+        totals,
+        promotion: { source: 'none' },
+      }),
+    ).rejects.toThrow('El turno de caja fue cerrado');
+
+    const [sql] = executeRaw.mock.calls[0] as [TemplateStringsArray];
+    expect(sql.join('?')).toMatch(/FROM "Shift"[\s\S]+FOR NO KEY UPDATE/);
+  });
+
   it('consumes promotions when completing a legacy pre-issued invoice', async () => {
     const queryRaw = jest
       .fn()
