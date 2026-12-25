@@ -145,6 +145,7 @@ export class OwnerPortalService {
       ruc: String(readRecordField(empresaCfg?.data, 'ruc') ?? '').trim(),
       address: String(readRecordField(empresaCfg?.data, 'address') ?? '').trim(),
       phone: String(readRecordField(empresaCfg?.data, 'phone') ?? '').trim(),
+      email: String(readRecordField(empresaCfg?.data, 'email') ?? '').trim(),
       ticketFooter:
         String(readRecordField(empresaCfg?.data, 'ticketFooter') ?? '').trim() ||
         '¡Gracias por su compra! Vuelva pronto.',

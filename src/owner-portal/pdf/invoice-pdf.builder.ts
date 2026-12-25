@@ -6,6 +6,7 @@ export interface InvoiceCompanyMetadata {
   ruc?: string;
   address?: string;
   phone?: string;
+  email?: string;
   ticketFooter?: string;
   currencyCode?: string;
   currencySymbol?: string;
@@ -255,6 +256,9 @@ export function buildInvoicePdfDocumentLines(input: InvoicePdfInput): {
   }
   if (company.phone?.trim()) {
     pushText(`Tel: ${company.phone.trim()}`, { font: 'F1', size: 9, lineGap: 12 });
+  }
+  if (company.email?.trim()) {
+    pushText(`Correo: ${company.email.trim()}`, { font: 'F1', size: 9, lineGap: 12 });
   }
 
   const resolutionNumber =

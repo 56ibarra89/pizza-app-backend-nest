@@ -274,6 +274,7 @@ describe('Owner Portal HTTP Contracts, PDF Auth & Read-Only Query Guard', () => 
             data: {
               businessName: 'Pizza To Go Heroku Replica',
               ruc: 'J0000000000001',
+              email: 'caja@ejemplo.test',
               address: 'Managua',
               phone: '2222-3333',
             },
@@ -460,6 +461,7 @@ describe('Owner Portal HTTP Contracts, PDF Auth & Read-Only Query Guard', () => 
     const pdfText = decodePdfWinAnsiTextLines(pdfBuffer).join('\n');
     expect(pdfText).toContain('PIZZA TO GO HEROKU REPLICA');
     expect(pdfText).toContain('RUC: J0000000000001');
+    expect(pdfText).toContain('Correo: caja@ejemplo.test');
     expect(pdfText).toContain('FACTURA: FAC-000777   |   ESTADO: PAGADA');
     expect(pdfText).toContain('Pizza Pepperoni (Mediana)');
     expect(pdfText).toContain('C$437.00');
