@@ -128,6 +128,7 @@ describe('Owner Portal HTTP Contracts, PDF Auth & Read-Only Query Guard', () => 
     total: 437,
     orderType: 'llevar' as const,
     customerSnapshotName: 'Carlos Pérez',
+    customerRuc: 'RUC-PRUEBA-1',
     cashierSnapshotName: 'Caja Central',
     invoice: {
       correlativoId: 'corr-1',
@@ -462,6 +463,7 @@ describe('Owner Portal HTTP Contracts, PDF Auth & Read-Only Query Guard', () => 
     expect(pdfText).toContain('PIZZA TO GO HEROKU REPLICA');
     expect(pdfText).toContain('RUC: J0000000000001');
     expect(pdfText).toContain('Correo: caja@ejemplo.test');
+    expect(pdfText).toContain('RUC del cliente: RUC-PRUEBA-1');
     expect(pdfText).toContain('FACTURA: FAC-000777   |   ESTADO: PAGADA');
     expect(pdfText).toContain('Pizza Pepperoni (Mediana)');
     expect(pdfText).toContain('C$437.00');

@@ -2345,12 +2345,14 @@ describe('Pass-5 remaining integrity safeguards (B54 & B59)', () => {
           },
         ],
         payments: [{ method: PaymentMethodDto.EFECTIVO, amount: 120 }],
+        customerRuc: 'RUC-PRUEBA-1',
         expectedUpdatedAt: '2026-11-19T18:00:00.000Z',
       } as never,
       { id: 'cashier-1', username: 'cajero1', role: UserRoleDto.cajero },
     );
 
     expect(savedChildData.total).toBe(120);
+    expect(savedChildData.customerRucSnapshot).toBe('RUC-PRUEBA-1');
     expect(savedChildData.customerPhoneSnapshot).toBe('88881111');
     expect(savedChildData.customerAddress).toBe('Dirección de la orden');
     expect(savedChildData.items[0].price).toBe(120);

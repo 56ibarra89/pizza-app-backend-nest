@@ -96,6 +96,7 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
         orderType: data.orderType ?? OrderTypeDto.local,
         driverId: data.driverId,
         customerPhone: data.customerPhoneSnapshot,
+        customerRuc: data.customerRucSnapshot,
         waiterId: data.waiterId,
         waiterSnapshotName: data.waiterSnapshotName,
         payments: data.payments ?? [],
@@ -455,6 +456,7 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
       orderType: OrderTypeDto.local,
       customerSnapshotName: 'Cliente',
       customerPhone: '88888888',
+      customerRuc: 'RUC-PRUEBA-1',
       customerAddress: 'Dirección privada',
       payments: [{ method: 'EFECTIVO', amount: 400 } as never],
       items: [
@@ -517,6 +519,7 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
     expect(visible).not.toHaveProperty('total');
     expect(visible).not.toHaveProperty('payments');
     expect(visible).not.toHaveProperty('customerPhone');
+    expect(visible).not.toHaveProperty('customerRuc');
     expect(visible).not.toHaveProperty('customerAddress');
 
     repoMock.listHistory.mockResolvedValueOnce({
@@ -550,6 +553,16 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
     expect(repoMock.update).not.toHaveBeenCalled();
   });
 
+  it('rechaza un RUC de cliente demasiado largo antes del cobro', async () => {
+    await request(app.getHttpServer())
+      .patch('/orders/order-1/finalize')
+      .set('x-test-role', 'cajero')
+      .set('x-test-permissions', 'orders.read,orders.finalize')
+      .send({ customerRuc: 'X'.repeat(21) })
+      .expect(400);
+    expect(finalizationMock.finalize).not.toHaveBeenCalled();
+  });
+
   it('rechaza fechas de versión inválidas antes del cobro', async () => {
     const response = await request(app.getHttpServer())
       .patch('/orders/order-1/finalize')
@@ -581,6 +594,7 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
         orderType: 'delivery',
         customerAddress: 'Dirección de prueba',
         customerPhone: '88880002',
+        customerRuc: ' ruc-prueba-1 ',
         deliveryZoneId: zoneId ?? undefined,
         deliveryFeeOverrideReason: overrideReason,
         total: 250 + (charge ?? 0),
@@ -595,6 +609,7 @@ describe('Orders HTTP Contract & Guard Integration (H26)', () => {
     const response = await submitDelivery('cajero', 0);
     expect(response.status).toBe(201);
     expect(response.body.customerPhone).toBe('88880002');
+    expect(response.body.customerRuc).toBe('RUC-PRUEBA-1');
     expect(response.body.items[1].note).toContain('Pago Motorizado: C$25.00');
     expect(writeDeliveryAudit).toHaveBeenCalledWith({
       data: expect.objectContaining({

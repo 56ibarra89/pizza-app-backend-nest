@@ -49,6 +49,7 @@ export function toOrderResponseDto(order: OrderEntity) {
     deliveredAt: order.deliveredAt?.toISOString(),
     customerSnapshotName: order.customerSnapshotName,
     customerPhone: order.customerPhone,
+    customerRuc: order.customerRuc,
     customerId: order.customerId,
     orderType: order.orderType,
     customerAddress: order.customerAddress,

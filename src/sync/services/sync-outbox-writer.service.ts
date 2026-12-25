@@ -295,6 +295,7 @@ export class SyncOutboxWriterService {
       customerId: row.customerId,
       customerSnapshotName: row.customerSnapshotName,
       customerPhoneSnapshot: row.customerPhoneSnapshot,
+      customerRucSnapshot: row.customerRucSnapshot,
       customerAddress: row.customerAddress,
       shiftId: row.shiftId,
       parentOrderId: row.parentOrderId,

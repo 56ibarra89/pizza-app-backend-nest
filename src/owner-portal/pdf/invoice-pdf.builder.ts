@@ -307,6 +307,13 @@ export function buildInvoicePdfDocumentLines(input: InvoicePdfInput): {
       lineGap: 13,
     });
   }
+  if (order.customerRuc?.trim()) {
+    pushText(`RUC del cliente: ${order.customerRuc.trim()}`, {
+      font: 'F1',
+      size: 9,
+      lineGap: 13,
+    });
+  }
   if (order.customerAddress?.trim()) {
     for (const addrLine of wrapFixedText(
       `Dirección: ${order.customerAddress.trim()}`,

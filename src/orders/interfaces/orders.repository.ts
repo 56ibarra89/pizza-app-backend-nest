@@ -61,6 +61,7 @@ export interface IOrdersRepository {
       customerSnapshotName?: string;
       customerAddress?: string;
       customerPhoneSnapshot?: string;
+      customerRucSnapshot?: string;
       orderType?: OrderTypeDto;
       cuponId?: number;
       discountId?: number;

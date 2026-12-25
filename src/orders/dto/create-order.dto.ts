@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
@@ -15,6 +15,7 @@ import {
 import { CartItemDto } from './cart-item.dto';
 import { OrderStatusDto } from './order-status.dto';
 import { OrderTypeDto } from './order-type.dto';
+import { normalizeRuc } from './normalize-ruc.transform';
 import { OrderPaymentDto } from './order-payment.dto';
 import { OrderPromotionSourceDto } from './order-promotion-source.dto';
 
@@ -79,6 +80,12 @@ export class CreateOrderDto {
   @IsOptional()
   @IsString()
   customerPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  @Transform(normalizeRuc)
+  customerRuc?: string;
 
   @IsOptional()
   @IsEnum(OrderTypeDto)

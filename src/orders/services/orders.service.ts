@@ -275,6 +275,7 @@ export class OrdersService {
               customerId: dto.customerId,
               customerSnapshotName: dto.customerSnapshotName,
               customerPhone: dto.customerPhone,
+              customerRuc: dto.customerRuc,
               customerAddress: dto.customerAddress,
               orderType: dto.orderType,
               promotionSource: dto.promotionSource,
@@ -451,6 +452,7 @@ export class OrdersService {
                 {
                   payments: resolvedPayments,
                   customerSnapshotName: dto.customerSnapshotName,
+                  customerRuc: dto.customerRuc,
                   customerAddress: dto.customerAddress,
                   orderType: dto.orderType,
                   subTotal: totals.subTotal,
@@ -512,6 +514,7 @@ export class OrdersService {
             orderType: dto.orderType,
             customerAddress: dto.customerAddress,
             customerPhoneSnapshot: dto.customerPhone?.trim() || undefined,
+            customerRucSnapshot: dto.customerRuc || undefined,
             linkedTables: dto.linkedTables,
             isSentToKitchen:
               sendToKitchen && pricedItems.some(requiresKitchenPreparation),
@@ -2886,6 +2889,7 @@ export class OrdersService {
             orderType: dto.orderType ?? existing.orderType,
             customerAddress: dto.customerAddress ?? existing.customerAddress,
             customerPhoneSnapshot: customerPhone,
+            customerRucSnapshot: dto.customerRuc || undefined,
             linkedTables: existing.linkedTables,
             isSentToKitchen: pricedChildItems.some(
               (item) =>

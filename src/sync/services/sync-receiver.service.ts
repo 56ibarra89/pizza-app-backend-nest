@@ -1140,6 +1140,7 @@ export class SyncReceiverService {
       customerId,
       customerSnapshotName: payload.customerSnapshotName,
       customerPhoneSnapshot: payload.customerPhoneSnapshot,
+      customerRucSnapshot: payload.customerRucSnapshot,
       customerAddress: payload.customerAddress,
       shiftId,
       parentOrderId,

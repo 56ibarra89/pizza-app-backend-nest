@@ -231,6 +231,7 @@ model Order {
   timestamp                      DateTime              @default(now())
   customerAddress                String?
   customerPhoneSnapshot          String?
+  customerRucSnapshot            String?
   orderType                      OrderType?
   isSentToKitchen                Boolean               @default(false)
   createdAt                      DateTime              @default(now())

@@ -419,6 +419,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
       customerSnapshotName?: string;
       customerAddress?: string;
       customerPhoneSnapshot?: string;
+      customerRucSnapshot?: string;
       orderType?: import('../dto/order-type.dto').OrderTypeDto;
       cuponId?: number;
       discountId?: number;
@@ -492,6 +493,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
         customerSnapshotName: data.customerSnapshotName ?? null,
         customerAddress: data.customerAddress ?? null,
         customerPhoneSnapshot: data.customerPhoneSnapshot,
+        customerRucSnapshot: data.customerRucSnapshot,
         orderType: data.orderType ? toDbOrderType(data.orderType) : undefined,
         cuponId: data.cuponId ?? null,
         discountId: data.discountId ?? null,
@@ -1123,6 +1125,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
     customer?: { id: string; name: string; phone: string | null } | null;
     customerAddress: string | null;
     customerPhoneSnapshot?: string | null;
+    customerRucSnapshot?: string | null;
     orderType: import('@prisma/client').OrderType | null;
     driverId: string | null;
     waiterId: string | null;
@@ -1259,6 +1262,7 @@ export class PrismaOrdersRepository implements IOrdersRepository {
       customerSnapshotName:
         o.customerSnapshotName ?? o.customer?.name ?? undefined,
       customerPhone: o.customerPhoneSnapshot ?? o.customer?.phone ?? undefined,
+      customerRuc: o.customerRucSnapshot ?? undefined,
       customerAddress: o.customerAddress ?? undefined,
       orderType: o.orderType ? fromDbOrderType(o.orderType) : undefined,
       driverId: o.driverId ?? undefined,

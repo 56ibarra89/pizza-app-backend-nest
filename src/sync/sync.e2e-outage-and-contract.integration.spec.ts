@@ -739,6 +739,7 @@ describe('Fase 3 Sync Outage, Lost-ACK, Restart & HTTP Contract Integration', ()
       customerId: null,
       customerSnapshotName: 'Cliente Mostrador',
       customerPhoneSnapshot: null,
+      customerRucSnapshot: 'RUC-PRUEBA-1',
       customerAddress: null,
       shiftId,
       parentOrderId: null,
@@ -962,6 +963,9 @@ describe('Fase 3 Sync Outage, Lost-ACK, Restart & HTTP Contract Integration', ()
     // 5. Verificar conciliación exacta en Heroku sin duplicados y sin huecos falsos por el rollback PG
     expect(herokuStore.maps.orders.size).toBe(2);
     expect(herokuStore.maps.orders.get(paidOrderId)?.status).toBe('PAID');
+    expect(
+      herokuStore.maps.orders.get(paidOrderId)?.customerRucSnapshot,
+    ).toBe('RUC-PRUEBA-1');
     expect(herokuStore.maps.orders.get(paidOrderId)?.invoiceNumber).toBe(
       'FAC-202612-000001',
     );

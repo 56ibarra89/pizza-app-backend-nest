@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsEnum,
@@ -11,6 +11,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { normalizeRuc } from './normalize-ruc.transform';
 import { OrderPaymentDto } from './order-payment.dto';
 import { OrderTypeDto } from './order-type.dto';
 import { OrderStatusDto } from './order-status.dto';
@@ -43,6 +44,12 @@ export class FinalizeOrderDto {
   @IsOptional()
   @IsString()
   customerPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  @Transform(normalizeRuc)
+  customerRuc?: string;
 
   @IsOptional()
   @IsEnum(OrderTypeDto)

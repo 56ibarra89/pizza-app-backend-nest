@@ -179,6 +179,8 @@ export interface OrderSyncPayloadV1 {
   customerId: string | null;
   customerSnapshotName: string | null;
   customerPhoneSnapshot: string | null;
+  /** Ausente en eventos de versiones anteriores. */
+  customerRucSnapshot?: string | null;
   customerAddress: string | null;
   shiftId: string | null;
   parentOrderId: string | null;

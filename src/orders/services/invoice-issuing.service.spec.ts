@@ -312,6 +312,7 @@ describe('InvoiceIssuingService', () => {
       dto: {
         certificateSerials: [],
         customerId: 'cust-123',
+        customerRuc: 'RUC-PRUEBA-1',
       },
       totals,
       promotion: { source: 'none' },
@@ -327,6 +328,7 @@ describe('InvoiceIssuingService', () => {
     expect(capturedOrderUpdate).toMatchObject({
       data: {
         customerId: 'cust-123',
+        customerRucSnapshot: 'RUC-PRUEBA-1',
         pendingCertificateSerials: Prisma.DbNull,
       },
     });

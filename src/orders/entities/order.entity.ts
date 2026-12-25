@@ -42,6 +42,7 @@ export interface OrderEntity {
 
   customerSnapshotName?: string;
   customerPhone?: string;
+  customerRuc?: string;
   customerId?: string;
   customerAddress?: string;
   orderType?: OrderTypeDto;
