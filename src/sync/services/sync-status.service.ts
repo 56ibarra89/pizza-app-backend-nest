@@ -108,6 +108,8 @@ export class SyncStatusService {
           }
         : null,
       hasOrders: order !== null,
+      supportsCloudOnly: true,
+      priorOriginId: authority?.priorOriginId ?? null,
     };
   }
 

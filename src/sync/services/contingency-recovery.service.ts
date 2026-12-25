@@ -329,6 +329,9 @@ export class ContingencyRecoveryService {
       });
     }
 
+    // Los usuarios sólo aparecen en la copia hacia un local en «Solo nube».
+    await this.syncSender?.attachUserCredentials?.(envelopes);
+
     return {
       authority,
       checkpoints,
@@ -374,6 +377,7 @@ export class ContingencyRecoveryService {
         'La recepción inversa de contingencia sólo puede ejecutarse en el servidor local primario.',
       );
     }
+    this.assertNotCloudOnly();
 
     const localMode = this.writeAuthority.getOperationalMode();
     if (localMode !== 'recovery' && localMode !== 'fenced_isolated') {
@@ -1268,6 +1272,7 @@ export class ContingencyRecoveryService {
     requeuedLocalEventsCount: number;
     adjustedCorrelativosCount: number;
   }> {
+    this.assertNotCloudOnly();
     const verification = await this.getCutoverVerification({
       skipRemoteProbe: params.skipRemoteProbe,
     });
@@ -1379,6 +1384,18 @@ export class ContingencyRecoveryService {
       requeuedLocalEventsCount,
       adjustedCorrelativosCount,
     };
+  }
+
+  /** El regreso desde «Solo nube» trae todos los datos y tiene su propio recorrido. */
+  private assertNotCloudOnly(): void {
+    if (this.syncConfig.isCloudOnly?.()) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CLOUD_ONLY_ACTIVE',
+        message:
+          'El negocio trabaja solo con la nube. Usa «Local y nube» en Configurar servidores para volver a vender aquí.',
+      });
+    }
   }
 
   private async countPendingReconciliation(): Promise<number> {

@@ -37,7 +37,9 @@ export class WriteAuthorityDrainInterceptor implements NestInterceptor {
     if (
       rawPath.startsWith('/contingency') ||
       rawPath.startsWith('/auth') ||
-      rawPath.startsWith('/sync/batches')
+      rawPath.startsWith('/sync/batches') ||
+      rawPath.startsWith('/sync/cloud') ||
+      rawPath.startsWith('/sync/handover')
     ) {
       return next.handle();
     }

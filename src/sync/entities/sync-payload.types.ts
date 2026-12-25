@@ -408,5 +408,6 @@ export interface UserSyncPayloadV1 {
 export const NON_REPLICATED_APP_CONFIG_IDS = new Set([
   'backup_config',
   'backup_runtime_status',
+  'cloud_copy_state',
   'access_control_baseline_v2',
 ]);

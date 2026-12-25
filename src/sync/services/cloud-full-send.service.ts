@@ -4,19 +4,9 @@ import { Prisma, SyncOutboxStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import type { CloudFullSendStatusDto } from '../dto/cloud-connection.dto';
 import { CloudConnectionStore } from './cloud-connection.store';
+import { FullCopyQueueService } from './full-copy-queue.service';
 import { SyncConfigService } from './sync-config.service';
-import { SyncOutboxWriterService } from './sync-outbox-writer.service';
 import { WriteAuthorityService } from './write-authority.service';
-
-type Transaction = Prisma.TransactionClient;
-type EntityId = string | number;
-
-interface FullSendStep {
-  table: string;
-  /** Sólo identificadores: paginar podría saltar uno si algo se elimina mientras tanto. */
-  loadIds: () => Promise<Array<{ id: EntityId }>>;
-  record: (tx: Transaction, id: never) => Promise<void>;
-}
 
 /** Encola el estado actual completo del servidor local para una nube que aún no lo tiene. */
 @Injectable()
@@ -28,7 +18,7 @@ export class CloudFullSendService {
     private readonly prisma: PrismaService,
     private readonly store: CloudConnectionStore,
     private readonly syncConfig: SyncConfigService,
-    private readonly writer: SyncOutboxWriterService,
+    private readonly copyQueue: FullCopyQueueService,
     private readonly writeAuthority: WriteAuthorityService,
   ) {}
 
@@ -113,17 +103,17 @@ export class CloudFullSendService {
     this.isPreparing = true;
     try {
       const startedAt = this.store.get()?.fullSend?.startedAt;
-      for (const step of this.buildSteps()) {
-        for (const { id } of await step.loadIds()) {
-          if (
-            !this.isPending() ||
-            this.store.get()?.fullSend?.startedAt !== startedAt
-          ) {
-            return;
-          }
-          await this.recordLocked(step, id);
-        }
-      }
+      const since = new Date();
+      since.setUTCMonth(
+        since.getUTCMonth() - this.syncConfig.getReplicaRetentionMonths(),
+      );
+      const finished = await this.copyQueue.queueAll({
+        since,
+        shouldContinue: () =>
+          this.isPending() &&
+          this.store.get()?.fullSend?.startedAt === startedAt,
+      });
+      if (!finished) return;
 
       const throughSequence = await this.getLastSequence();
       const connection = this.store.get();
@@ -160,163 +150,5 @@ export class CloudFullSendService {
       this.syncConfig.isSenderEnabled() &&
       this.writeAuthority.isOutboxCaptureActiveForCurrentMode(),
     );
-  }
-
-  /**
-   * El bloqueo de lectura evita copiar una versión anterior a la que otra venta está guardando:
-   * ese cambio espera y se encola después.
-   */
-  private async recordLocked(step: FullSendStep, id: EntityId): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT 1 FROM ${Prisma.raw(`"${step.table}"`)} WHERE "id" = ${id} FOR SHARE`;
-      await step.record(tx, id as never);
-    });
-  }
-
-  /** El orden respeta las dependencias: lo que otra entidad necesita se envía antes. */
-  private buildSteps(): FullSendStep[] {
-    const { prisma, writer } = this;
-    const since = new Date();
-    since.setUTCMonth(
-      since.getUTCMonth() - this.syncConfig.getReplicaRetentionMonths(),
-    );
-    const select = { id: true } as const;
-    const recentOrders: Prisma.OrderWhereInput = {
-      OR: [
-        { timestamp: { gte: since } },
-        { paidAt: { gte: since } },
-        { status: { notIn: ['PAID', 'CANCELLED'] } },
-      ],
-    };
-    const orderStep = (parents: boolean): FullSendStep => ({
-      table: 'Order',
-      loadIds: () =>
-        prisma.order.findMany({
-          where: {
-            ...recentOrders,
-            parentOrderId: parents ? null : { not: null },
-          },
-          orderBy: [{ timestamp: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-          select,
-        }),
-      record: (tx, id) => writer.recordOrderById(tx, id),
-    });
-
-    return [
-      {
-        table: 'Kitchen',
-        loadIds: () =>
-          prisma.kitchen.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordKitchenById(tx, id),
-      },
-      {
-        table: 'AccessRole',
-        loadIds: () =>
-          prisma.accessRole.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordAccessRoleById(tx, id),
-      },
-      {
-        table: 'User',
-        loadIds: () => prisma.user.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordUserById(tx, id),
-      },
-      {
-        table: 'Category',
-        loadIds: () =>
-          prisma.category.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordCategoryById(tx, id),
-      },
-      {
-        table: 'Product',
-        // Un combo necesita que sus productos existan antes.
-        loadIds: () =>
-          prisma.product.findMany({
-            orderBy: [{ isCombo: 'asc' }, { id: 'asc' }],
-            select,
-          }),
-        record: (tx, id) => writer.recordProductById(tx, id),
-      },
-      {
-        table: 'Mesa',
-        loadIds: () => prisma.mesa.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordMesaById(tx, id),
-      },
-      {
-        table: 'AppConfig',
-        loadIds: () =>
-          prisma.appConfig.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordAppConfigById(tx, id),
-      },
-      {
-        table: 'DiscountPromotion',
-        loadIds: () =>
-          prisma.discountPromotion.findMany({
-            orderBy: { id: 'asc' },
-            select,
-          }),
-        record: (tx, id) => writer.recordDiscountPromotionById(tx, id),
-      },
-      {
-        table: 'HappyHourPromotion',
-        loadIds: () =>
-          prisma.happyHourPromotion.findMany({
-            orderBy: { id: 'asc' },
-            select,
-          }),
-        record: (tx, id) => writer.recordHappyHourPromotionById(tx, id),
-      },
-      {
-        table: 'Cupon',
-        loadIds: () =>
-          prisma.cupon.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordCouponById(tx, id),
-      },
-      {
-        table: 'Certificado',
-        loadIds: () =>
-          prisma.certificado.findMany({
-            orderBy: { id: 'asc' },
-            select,
-          }),
-        record: (tx, id) => writer.recordCertificateById(tx, id),
-      },
-      {
-        table: 'Correlativo',
-        loadIds: () =>
-          prisma.correlativo.findMany({
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            select,
-          }),
-        record: (tx, id) => writer.recordCorrelativoById(tx, id),
-      },
-      {
-        table: 'Customer',
-        loadIds: () =>
-          prisma.customer.findMany({ orderBy: { id: 'asc' }, select }),
-        record: (tx, id) => writer.recordCustomerById(tx, id),
-      },
-      {
-        table: 'Shift',
-        loadIds: () =>
-          prisma.shift.findMany({
-            where: { OR: [{ startTime: { gte: since } }, { status: 'OPEN' }] },
-            orderBy: [{ startTime: 'asc' }, { id: 'asc' }],
-            select,
-          }),
-        record: (tx, id) => writer.recordShiftById(tx, id),
-      },
-      {
-        table: 'CashExpense',
-        loadIds: () =>
-          prisma.cashExpense.findMany({
-            where: { createdAt: { gte: since } },
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-            select,
-          }),
-        record: (tx, id) => writer.recordCashExpenseById(tx, id),
-      },
-      orderStep(true),
-      orderStep(false),
-    ];
   }
 }

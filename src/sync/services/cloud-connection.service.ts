@@ -13,24 +13,58 @@ import type {
   CloudConnectionStatusDto,
   CloudConnectionTestDto,
   CloudConnectionWarning,
+  CloudTransferStatusDto,
   DisconnectCloudDto,
   SaveCloudConnectionDto,
   SyncReceiverProfileDto,
   TestCloudConnectionDto,
 } from '../dto/cloud-connection.dto';
 import { SYNC_ENTITY_TYPES } from '../entities/sync-payload.types';
-import { CloudConnectionStore } from './cloud-connection.store';
+import {
+  CloudConnectionStore,
+  type CloudTransfer,
+} from './cloud-connection.store';
 import { CloudFullSendService } from './cloud-full-send.service';
+import { CloudPrimaryService } from './cloud-primary.service';
 import { SyncConfigService } from './sync-config.service';
 import { SyncSenderService } from './sync-sender.service';
 import { WriteAuthorityService } from './write-authority.service';
 
 /** Una nube suspendida por inactividad puede tardar en despertar. */
-const CLOUD_TIMEOUT_MS = 25_000;
+export const CLOUD_TIMEOUT_MS = 25_000;
 
-interface VerifiedCloud extends CloudConnectionTestDto {
+export interface VerifiedCloud extends CloudConnectionTestDto {
   token: string;
+  generation: number;
+  supportsCloudOnly: boolean;
   contiguousSequence: number;
+}
+
+function describeTransfer(
+  transfer: CloudTransfer | null,
+): CloudTransferStatusDto | null {
+  if (!transfer) return null;
+  if (transfer.direction === 'TO_CLOUD') {
+    return {
+      direction: 'TO_CLOUD',
+      phase: transfer.cancelled ? 'CANCELLING' : 'CONFIRMING',
+      pendingCount: 0,
+      rejectedCount: 0,
+    };
+  }
+  const rejectedCount = transfer.completed?.rejectedCount ?? 0;
+  return {
+    direction: 'TO_LOCAL',
+    phase: transfer.finishRequestedBy
+      ? 'FINISHING'
+      : !transfer.completed
+        ? 'COPYING'
+        : rejectedCount > 0
+          ? 'NEEDS_ATTENTION'
+          : 'READY',
+    pendingCount: transfer.pendingCount,
+    rejectedCount,
+  };
 }
 
 /** Configura desde el programa con qué nube se sincroniza este servidor local. */
@@ -46,9 +80,11 @@ export class CloudConnectionService {
     private readonly fullSend: CloudFullSendService,
     private readonly writeAuthority: WriteAuthorityService,
     private readonly pinHasher: PinHasherService,
+    private readonly cloudPrimary: CloudPrimaryService,
   ) {}
 
   async getStatus(): Promise<CloudConnectionStatusDto> {
+    if (this.syncConfig.getRole() === 'receiver') return this.getCloudStatus();
     const editable = this.isLocalSender();
     const connection = editable ? this.store.get() : null;
     const url = editable
@@ -66,6 +102,25 @@ export class CloudConnectionService {
       updatedAt: connection?.updatedAt ?? null,
       updatedBy: connection?.updatedBy ?? null,
       fullSend: editable ? await this.fullSend.getStatus() : null,
+      transfer: describeTransfer(connection?.transfer ?? null),
+      canStartCloudOnly: false,
+    };
+  }
+
+  private async getCloudStatus(): Promise<CloudConnectionStatusDto> {
+    return {
+      mode: this.writeAuthority.isCloudPrimary()
+        ? 'CLOUD_ONLY'
+        : 'NOT_CONFIGURED',
+      editable: false,
+      url: null,
+      keyConfigured: false,
+      managedBy: null,
+      updatedAt: null,
+      updatedBy: null,
+      fullSend: null,
+      transfer: null,
+      canStartCloudOnly: await this.cloudPrimary.canStartStandalone(),
     };
   }
 
@@ -76,12 +131,14 @@ export class CloudConnectionService {
     }
     if (this.syncConfig.isLocalOnly()) return { mode: 'LOCAL_ONLY', url: null };
     const url = this.syncConfig.getRemoteBaseUrl();
+    if (this.syncConfig.isCloudOnly()) return { mode: 'CLOUD_ONLY', url };
     return { mode: url ? 'LOCAL_AND_CLOUD' : null, url };
   }
 
   async test(dto: TestCloudConnectionDto): Promise<CloudConnectionTestDto> {
-    this.assertCanChange();
+    this.assertLocalSender();
     const { url, plan, warnings } = await this.verify(dto);
+    if (plan !== 'BRING_FROM_CLOUD') this.assertCanChange();
     return { url, plan, warnings };
   }
 
@@ -91,6 +148,7 @@ export class CloudConnectionService {
   ): Promise<CloudConnectionStatusDto> {
     return this.change(async () => {
       const cloud = await this.verify(dto);
+      if (cloud.plan === 'BRING_FROM_CLOUD') throw this.unavailableCloud();
       if (cloud.url !== this.syncConfig.getRemoteBaseUrl()) {
         await this.assertPreviousCloudIdle(dto.confirmPreviousCloudIdle);
       }
@@ -210,8 +268,16 @@ export class CloudConnectionService {
     });
   }
 
-  private async change<T>(action: () => Promise<T>): Promise<T> {
+  async change<T>(action: () => Promise<T>): Promise<T> {
     this.assertCanChange();
+    return this.runExclusive(action);
+  }
+
+  isBusy(): boolean {
+    return this.isChanging;
+  }
+
+  async runExclusive<T>(action: () => Promise<T>): Promise<T> {
     if (this.isChanging) {
       throw new ConflictException(
         'Ya se está cambiando la conexión con la nube.',
@@ -236,7 +302,7 @@ export class CloudConnectionService {
     return authority.operationalMode === 'local' && authority.writeEnabled;
   }
 
-  private assertCanChange(): void {
+  private assertLocalSender(): void {
     if (!this.isLocalSender()) {
       throw new ConflictException({
         statusCode: 409,
@@ -244,6 +310,10 @@ export class CloudConnectionService {
         message: 'La nube se configura desde el servidor local.',
       });
     }
+  }
+
+  private assertCanChange(): void {
+    this.assertLocalSender();
     if (!this.canSell()) {
       throw new ConflictException({
         statusCode: 409,
@@ -254,7 +324,7 @@ export class CloudConnectionService {
     }
   }
 
-  private async verify(dto: TestCloudConnectionDto): Promise<VerifiedCloud> {
+  async verify(dto: TestCloudConnectionDto): Promise<VerifiedCloud> {
     const url = this.parseUrl(dto.url);
     const token = dto.token?.trim() || this.resolveSavedToken(url);
     if (!token || token.length < 24) {
@@ -268,6 +338,12 @@ export class CloudConnectionService {
     const profile = await this.fetchProfile(url, token);
     const originId = this.syncConfig.getOriginId();
     if (
+      profile.operationalMode === 'cloud_primary' &&
+      profile.nodeOriginId !== originId
+    ) {
+      return this.verifySellingCloud(url, token, profile);
+    }
+    if (
       profile.nodeOriginId === originId ||
       profile.operationalMode !== 'read_only_query' ||
       profile.writeEnabled ||
@@ -275,17 +351,9 @@ export class CloudConnectionService {
         profile.activeOriginId !== originId) ||
       profile.generation > this.writeAuthority.getEffectiveGeneration()
     ) {
-      throw new ConflictException({
-        statusCode: 409,
-        code: 'CLOUD_NOT_AVAILABLE_AS_COPY',
-        message:
-          'Esa nube está vendiendo o pertenece a otro servidor. Para usarla como copia debe estar en modo consulta.',
-      });
+      throw this.unavailableCloud();
     }
-    const missing = SYNC_ENTITY_TYPES.filter(
-      (type) => !profile.supportedEntityTypes.includes(type),
-    );
-    if (missing.length > 0) throw this.outdatedCloud();
+    this.assertSameEntities(profile);
 
     const contiguousSequence = profile.checkpoint?.contiguousSequence ?? 0;
     const highestSequence = profile.checkpoint?.highestSequenceSeen ?? 0;
@@ -309,7 +377,71 @@ export class CloudConnectionService {
     if (plan === 'FULL_SEND' && contiguousSequence > 0) {
       warnings.push('CLOUD_HAS_PREVIOUS_DATA');
     }
-    return { url, token, plan, warnings, contiguousSequence };
+    return {
+      url,
+      token,
+      plan,
+      warnings,
+      contiguousSequence,
+      generation: profile.generation,
+      supportsCloudOnly: profile.supportsCloudOnly === true,
+    };
+  }
+
+  /** La nube vende: sus datos sólo pueden venir a un local vacío o al mismo que se la entregó. */
+  private async verifySellingCloud(
+    url: string,
+    token: string,
+    profile: SyncReceiverProfileDto,
+  ): Promise<VerifiedCloud> {
+    this.assertSameEntities(profile);
+    const [orders, shifts, photos] = await Promise.all([
+      this.prisma.order.count(),
+      this.prisma.shift.count(),
+      this.prisma.productPhoto.count(),
+    ]);
+    const authority = this.writeAuthority.getSnapshot();
+    const handedOver =
+      ['fenced_isolated', 'recovery'].includes(authority.operationalMode) &&
+      profile.priorOriginId === this.syncConfig.getOriginId();
+    if (orders + shifts > 0 && !handedOver) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'LOCAL_HAS_OTHER_DATA',
+        message:
+          'Este servidor ya tiene ventas que no son de esa nube. Usa un servidor local nuevo para no mezclarlas.',
+      });
+    }
+    const warnings: CloudConnectionWarning[] = [];
+    if (profile.pinPepperFingerprint !== this.pinHasher.pepperFingerprint()) {
+      warnings.push('PIN_NOT_SHARED');
+    }
+    if (photos === 0) warnings.push('PHOTOS_NOT_INCLUDED');
+    return {
+      url,
+      token,
+      plan: 'BRING_FROM_CLOUD',
+      warnings,
+      contiguousSequence: 0,
+      generation: profile.generation,
+      supportsCloudOnly: true,
+    };
+  }
+
+  private assertSameEntities(profile: SyncReceiverProfileDto): void {
+    const isMissing = SYNC_ENTITY_TYPES.some(
+      (type) => !profile.supportedEntityTypes.includes(type),
+    );
+    if (isMissing) throw this.outdatedCloud();
+  }
+
+  private unavailableCloud(): ConflictException {
+    return new ConflictException({
+      statusCode: 409,
+      code: 'CLOUD_NOT_AVAILABLE_AS_COPY',
+      message:
+        'Esa nube está vendiendo o pertenece a otro servidor. Para usarla como copia debe estar en modo consulta.',
+    });
   }
 
   private parseUrl(raw: string): string {
@@ -398,7 +530,7 @@ export class CloudConnectionService {
     return profile;
   }
 
-  private outdatedCloud(): ConflictException {
+  outdatedCloud(): ConflictException {
     return new ConflictException({
       statusCode: 409,
       code: 'CLOUD_OUTDATED',

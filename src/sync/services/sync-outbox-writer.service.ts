@@ -92,11 +92,15 @@ export class SyncOutboxWriterService {
     );
   }
 
-  // Usuarios y roles se administran sólo en el servidor local y viajan hacia la nube.
+  // Usuarios y roles se administran en el servidor que vende; en contingencia no se modifican.
   private canRecordAccounts(
     tx: OutboxCapableClient | undefined,
   ): tx is Prisma.TransactionClient {
-    return this.canRecord(tx) && this.syncConfig.getRole() === 'sender';
+    return (
+      this.canRecord(tx) &&
+      (this.syncConfig.getRole() === 'sender' ||
+        Boolean(this.writeAuthority?.isCloudPrimary?.()))
+    );
   }
 
   private async enqueue(
@@ -112,7 +116,8 @@ export class SyncOutboxWriterService {
   ): Promise<void> {
     if (
       params.operation !== 'DELETE' &&
-      this.syncConfig.capturesOnlyDeletions?.()
+      (this.syncConfig.capturesOnlyDeletions?.() ||
+        this.writeAuthority?.capturesOnlyDeletions?.())
     ) {
       return;
     }

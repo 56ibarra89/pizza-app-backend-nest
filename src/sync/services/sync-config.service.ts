@@ -12,6 +12,8 @@ export type SyncNodeRole = 'sender' | 'receiver' | 'bidirectional';
 export type PosOperationalMode =
   | 'local'
   | 'read_only_query'
+  /** «Solo nube»: la nube vende sin servidor local. */
+  | 'cloud_primary'
   | 'contingency'
   | 'recovery'
   | 'fenced_isolated'
@@ -32,6 +34,11 @@ export class SyncConfigService {
 
   isLocalOnly(): boolean {
     return this.getProgramConnection()?.mode === 'LOCAL_ONLY';
+  }
+
+  /** Este servidor local cedió la venta a la nube, o está trayendo sus datos. */
+  isCloudOnly(): boolean {
+    return this.getProgramConnection()?.mode === 'CLOUD_ONLY';
   }
 
   isCloudConnectionUnreadable(): boolean {

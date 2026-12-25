@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { OrderStatus } from '@prisma/client';
 import { AppConfigService } from '../../app-config/services/app-config.service';
 import type { OrderStatusDto } from '../../orders/dto/order-status.dto';
@@ -8,6 +8,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ReportsService } from '../../reports/reports.service';
 import { SyncConfigService } from '../../sync/services/sync-config.service';
 import { SyncStatusService } from '../../sync/services/sync-status.service';
+import { WriteAuthorityService } from '../../sync/services/write-authority.service';
 import type {
   OwnerCurrencyTotalDto,
   OwnerFreshnessSummaryDto,
@@ -44,6 +45,7 @@ export class OwnerPortalService {
     private readonly appConfig: AppConfigService,
     private readonly syncConfig: SyncConfigService,
     private readonly syncStatus: SyncStatusService,
+    @Optional() private readonly writeAuthority?: WriteAuthorityService,
   ) {}
 
   async getOverview(params: {
@@ -178,10 +180,13 @@ export class OwnerPortalService {
   }
 
   async getFreshnessSummary(now = new Date()): Promise<OwnerFreshnessSummaryDto> {
-    const operationalMode = this.syncConfig.getOperationalMode();
+    const isCloudPrimary = this.writeAuthority?.isCloudPrimary() ?? false;
+    const operationalMode = isCloudPrimary
+      ? 'cloud_primary'
+      : this.syncConfig.getOperationalMode();
     const thresholds = this.syncConfig.getFreshnessThresholdsSeconds();
 
-    if (operationalMode === 'local') {
+    if (operationalMode === 'local' || isCloudPrimary) {
       return {
         operationalMode,
         targetVisibilitySeconds: SIXTY_SECOND_TARGET,
@@ -196,8 +201,9 @@ export class OwnerPortalService {
         hasActiveSyncError: false,
         lastSyncError: null,
         serverTimestamp: now.toISOString(),
-        notice:
-          'Consulta directa sobre el servidor local del negocio (datos confirmados al instante).',
+        notice: isCloudPrimary
+          ? 'Consulta directa sobre la nube, donde vende el negocio (datos confirmados al instante).'
+          : 'Consulta directa sobre el servidor local del negocio (datos confirmados al instante).',
       };
     }
 

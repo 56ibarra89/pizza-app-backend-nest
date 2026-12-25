@@ -73,6 +73,17 @@ solicitud. Cerrar App-Factura al terminar la prueba para detener sus consultas
 en segundo plano. PostgreSQL permanece disponible y se factura mientras esté
 aprovisionado. No configurar monitores que consulten periódicamente la API.
 
+## Solo nube
+
+En **Administración > Servidor y contingencia** un administrador puede dejar la nube como único servidor que vende. No se crea nada en Heroku desde el programa: la aplicación, su base y sus variables (`SYNC_ROLE=receiver`, `SYNC_SHARED_TOKEN`, `PIN_PEPPER`) deben existir antes.
+
+- **De local a nube:** exige la caja cerrada y sin pedidos abiertos. El local se bloquea primero y la nube sólo acepta si recibió todos los cambios. Si no responde, el local queda bloqueado hasta que se confirme o se cancele.
+- **De nube a local:** se inicia desde el servidor local. La nube sigue vendiendo mientras se copian los datos; al terminar deja de vender, entrega lo último y el local abre sólo si comprobó que lo recibió todo. Un servidor local nuevo debe estar sin ventas.
+- **Generación:** cada traspaso la aumenta; una solicitud atrasada con una generación anterior se rechaza. El modo se guarda en `WriteAuthorityState` y sobrevive a los reinicios.
+- **No incluye:** fotografías de productos, historial de actividad, notificaciones ni configuración de respaldos.
+- **Respaldos:** los archivos que genera el programa en Heroku se pierden al reiniciar. Programa las copias de Heroku Postgres.
+- **Volver a una versión anterior** del servidor con «Solo nube» activo deja la nube en consulta y nadie puede vender; regresa antes al servidor local.
+
 ## Bloqueos para producción
 
 1. Los archivos bajo `storage/backups` son temporales en los dynos. El proveedor

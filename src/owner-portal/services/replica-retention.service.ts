@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { OrderStatus, SyncOutboxStatus } from '@prisma/client';
 import {
   getBusinessDateParts,
@@ -7,6 +7,7 @@ import {
 } from '../../common/time/business-time.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import { SyncConfigService } from '../../sync/services/sync-config.service';
+import { WriteAuthorityService } from '../../sync/services/write-authority.service';
 
 export interface RetentionCutoffInfo {
   retentionMonths: number;
@@ -213,12 +214,15 @@ export class ReplicaRetentionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly syncConfig: SyncConfigService,
+    @Optional() private readonly writeAuthority?: WriteAuthorityService,
   ) {}
 
   isReplicaNodeEligibleForPrune(): boolean {
     return (
       this.syncConfig.getRole() === 'receiver' &&
-      this.syncConfig.getOperationalMode() === 'read_only_query'
+      // En «Solo nube» este servidor tiene el único historial: no se poda.
+      (this.writeAuthority?.getOperationalMode() ??
+        this.syncConfig.getOperationalMode()) === 'read_only_query'
     );
   }
 

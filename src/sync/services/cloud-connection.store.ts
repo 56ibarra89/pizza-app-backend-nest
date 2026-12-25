@@ -10,9 +10,52 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { requireSecuritySecret } from '../../common/security/security-config';
+import type {
+  AssumeCloudPrimaryDto,
+  CloudReleaseDto,
+} from '../dto/cloud-connection.dto';
 
-/** `LOCAL_ONLY` conserva enlace y clave para poder volver a conectar sin escribirlos otra vez. */
-export type CloudConnectionMode = 'LOCAL_AND_CLOUD' | 'LOCAL_ONLY';
+/**
+ * `LOCAL_ONLY` conserva enlace y clave para poder volver a conectar sin escribirlos otra vez.
+ * En `CLOUD_ONLY` vende la nube y este servidor queda bloqueado.
+ */
+export type CloudConnectionMode =
+  | 'LOCAL_AND_CLOUD'
+  | 'LOCAL_ONLY'
+  | 'CLOUD_ONLY';
+
+const CONNECTION_MODES: CloudConnectionMode[] = [
+  'LOCAL_AND_CLOUD',
+  'LOCAL_ONLY',
+  'CLOUD_ONLY',
+];
+
+/** Se pidió a la nube que venda y todavía no lo ha confirmado. */
+export interface ToCloudTransfer {
+  direction: 'TO_CLOUD';
+  request: AssumeCloudPrimaryDto;
+  /** El responsable volvió a vender en local sin poder avisar a la nube. */
+  cancelled: boolean;
+}
+
+/** Copia completa de la nube hacia este servidor, y cierre de la venta en ella. */
+export interface ToLocalTransfer {
+  direction: 'TO_LOCAL';
+  copyId: string;
+  /** Última secuencia recorrida de la cola de la nube. */
+  cursor: number;
+  pendingCount: number;
+  /** Datos que este servidor no aceptó en la vuelta actual. */
+  rejectedCount: number;
+  /** Resultado de la última vuelta completa. Vacío mientras no haya terminado ninguna. */
+  completed: { rejectedCount: number } | null;
+  /** Quién pidió terminar. Desde aquí el cambio se completa aunque se corte la conexión. */
+  finishRequestedBy: string | null;
+  /** La nube ya dejó de vender y éste es el final exacto de sus cambios. */
+  released: CloudReleaseDto | null;
+}
+
+export type CloudTransfer = ToCloudTransfer | ToLocalTransfer;
 
 export interface CloudFullSendState {
   startedAt: string;
@@ -33,6 +76,7 @@ export interface CloudConnection {
   /** Punto sin huecos que esta nube ya tenía cuando se conectó. */
   baseSequence: number;
   fullSend: CloudFullSendState | null;
+  transfer?: CloudTransfer | null;
 }
 
 interface StoredCloudConnection extends Omit<CloudConnection, 'token'> {
@@ -97,10 +141,7 @@ export class CloudConnectionStore {
       const stored = JSON.parse(
         fs.readFileSync(filePath, 'utf8'),
       ) as StoredCloudConnection;
-      if (
-        stored.version !== 1 ||
-        !['LOCAL_AND_CLOUD', 'LOCAL_ONLY'].includes(stored.mode)
-      ) {
+      if (stored.version !== 1 || !CONNECTION_MODES.includes(stored.mode)) {
         throw new Error('formato no reconocido');
       }
       const { version: _version, encryptedToken, ...fields } = stored;

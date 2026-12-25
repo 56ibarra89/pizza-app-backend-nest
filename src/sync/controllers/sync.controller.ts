@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Get,
   HttpCode,
@@ -65,6 +66,14 @@ export class SyncController {
   receiveBatch(
     @Body() dto: ReceiveSyncBatchDto,
   ): Promise<ReceiveSyncBatchResponseDto> {
+    // Un local que no se enteró del cambio no puede sobrescribir lo que vende la nube.
+    if (this.writeAuthority?.isCloudPrimary?.()) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CLOUD_ONLY_ACTIVE',
+        message: 'La nube está vendiendo y no recibe cambios de un local.',
+      });
+    }
     return this.receiver.receiveBatch(dto);
   }
 

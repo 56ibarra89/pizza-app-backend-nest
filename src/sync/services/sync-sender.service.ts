@@ -407,7 +407,7 @@ export class SyncSenderService {
    * Las credenciales cifradas se leen al enviar y no se guardan en la cola, para que no
    * queden copias en SyncOutboxEvent ni en la Bandeja de Conciliación.
    */
-  private async attachUserCredentials(
+  async attachUserCredentials(
     envelopes: SyncEventEnvelopeDto[],
   ): Promise<void> {
     const targets = envelopes.filter(
@@ -431,6 +431,20 @@ export class SyncSenderService {
       };
       event.payload = { ...event.payload, credentials };
     }
+  }
+
+  /** Crea el registro de esta generación en la nube antes del primer cambio. */
+  async announceGeneration(generation: number): Promise<void> {
+    const url = this.syncConfig.getSenderBaseUrl();
+    const token = this.syncConfig.getSenderToken();
+    if (!url || !token) throw new Error('Sincronización remota no configurada.');
+    await this.transport.sendBatch(url, token, {
+      contractVersion: SYNC_CONTRACT_VERSION,
+      originId: this.syncConfig.getOriginId(),
+      generation,
+      sentAt: new Date().toISOString(),
+      events: [],
+    });
   }
 
   async pruneConfirmedEvents(now = new Date()): Promise<number> {

@@ -148,6 +148,7 @@ export class WriteAuthorityService implements OnModuleInit {
   private cachedUncertainShiftIds = new Set<string>();
   private cachedFenceToken: string | null = null;
   private cachedFencedAt: Date | null = null;
+  private copyToLocalActive = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -299,9 +300,12 @@ export class WriteAuthorityService implements OnModuleInit {
       return this.getSnapshot();
     }
 
-    // 4. Nodo receptor (Heroku): permanece en consulta salvo contingencia persistida y habilitada
+    // 4. Nodo receptor (Heroku): permanece en consulta salvo «Solo nube» o contingencia persistidas
     if (role === 'receiver') {
-      if (
+      if (persisted?.operationalMode === 'cloud_primary') {
+        this.cachedMode = 'cloud_primary';
+        this.cachedWriteEnabled = persisted.writeEnabled;
+      } else if (
         persisted?.operationalMode === 'contingency' &&
         persisted.writeEnabled &&
         this.syncConfig.isContingencyActivationEnabled()
@@ -496,6 +500,7 @@ export class WriteAuthorityService implements OnModuleInit {
 
   isOutboxCaptureActiveForCurrentMode(): boolean {
     const mode = this.getOperationalMode();
+    if (mode === 'cloud_primary') return true;
     if (mode === 'contingency') {
       // Fase 5.4: en contingencia, Heroku encola todas las operaciones de emergencia en su outbox
       return true;
@@ -517,10 +522,158 @@ export class WriteAuthorityService implements OnModuleInit {
     if (mode === 'local') {
       return this.initialized ? this.cachedWriteEnabled : true;
     }
+    if (mode === 'cloud_primary') return this.cachedWriteEnabled;
     if (mode === 'contingency') {
       return this.cachedWriteEnabled && this.cachedAllowedOperations.orders;
     }
     return false;
+  }
+
+  isCloudPrimary(): boolean {
+    return this.getOperationalMode() === 'cloud_primary';
+  }
+
+  /**
+   * En «Solo nube» no hay a quién enviar: sólo se guardan las eliminaciones, salvo mientras un
+   * servidor local está copiando los datos.
+   */
+  capturesOnlyDeletions(): boolean {
+    return this.isCloudPrimary() && !this.copyToLocalActive;
+  }
+
+  setCopyToLocalActive(active: boolean): void {
+    this.copyToLocalActive = active;
+  }
+
+  /** Cierra la entrada de ventas, espera las que están en curso y ejecuta el cambio. */
+  async runWithWritesClosed<T>(
+    action: () => Promise<T>,
+    timeoutMs = 10_000,
+  ): Promise<T> {
+    if (this.isDraining) {
+      throw new ConflictException('Ya hay un cambio de servidor en curso.');
+    }
+    this.isDraining = true;
+    try {
+      if (!(await this.waitForInFlightWritesToDrain(timeoutMs))) {
+        throw new ServiceUnavailableException(
+          'Todavía hay operaciones guardándose. Intenta de nuevo en unos segundos.',
+        );
+      }
+      return await action();
+    } finally {
+      this.isDraining = false;
+    }
+  }
+
+  /**
+   * La nube pasa a ser el único servidor que vende. La generación sólo avanza: un pedido
+   * atrasado que llegue después de cancelarlo trae una generación vieja y se rechaza.
+   */
+  async assumeCloudPrimary(params: {
+    generation: number;
+    priorOriginId: string | null;
+    priorGeneration: number | null;
+    priorContiguousSequence: number | null;
+    actorUsername: string;
+    reason: string;
+  }): Promise<void> {
+    const fromMode = this.getOperationalMode();
+    const fromGeneration = this.cachedGeneration;
+    if (
+      fromMode === 'cloud_primary' &&
+      params.generation === fromGeneration &&
+      params.priorOriginId === this.cachedPriorOriginId
+    ) {
+      return;
+    }
+    if (
+      this.syncConfig.getRole() !== 'receiver' ||
+      fromMode !== 'read_only_query' ||
+      params.generation <= fromGeneration
+    ) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CLOUD_CANNOT_ASSUME',
+        message: 'La nube no puede tomar la venta en su estado actual.',
+      });
+    }
+
+    this.cachedMode = 'cloud_primary';
+    this.cachedWriteEnabled = true;
+    this.cachedActiveOriginId = this.syncConfig.getOriginId();
+    this.cachedGeneration = params.generation;
+    this.cachedPriorOriginId = params.priorOriginId;
+    this.cachedPriorGeneration = params.priorGeneration;
+    this.cachedPriorContiguousSequence = params.priorContiguousSequence;
+    this.cachedAuthorizedBy = params.actorUsername;
+    this.cachedAuthorizedAt = new Date();
+    this.cachedIncidentNotes = params.reason;
+    this.cachedUncertainTableIds.clear();
+    this.cachedUncertainShiftIds.clear();
+    this.initialized = true;
+    try {
+      await this.persistCurrentState();
+    } catch (err) {
+      // Sin quedar guardado, un reinicio la devolvería a consulta con ventas hechas.
+      this.cachedMode = 'read_only_query';
+      this.cachedWriteEnabled = false;
+      this.cachedActiveOriginId = null;
+      this.cachedGeneration = fromGeneration;
+      throw err;
+    }
+    await this.recordTransition({
+      fromMode,
+      toMode: 'cloud_primary',
+      fromGeneration,
+      toGeneration: params.generation,
+      activeOriginId: this.cachedActiveOriginId,
+      priorContiguousSequence: params.priorContiguousSequence,
+      isolationConfirmed: true,
+      actorUsername: params.actorUsername,
+      reason: params.reason,
+    });
+  }
+
+  /** La nube deja de vender. Se puede repetir: siempre termina en consulta y con la generación dada. */
+  async releaseCloudPrimary(params: {
+    generation: number;
+    actorUsername: string;
+    reason: string;
+  }): Promise<void> {
+    const fromMode = this.getOperationalMode();
+    if (
+      this.syncConfig.getRole() !== 'receiver' ||
+      (fromMode !== 'cloud_primary' && fromMode !== 'read_only_query') ||
+      params.generation < this.cachedGeneration
+    ) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CLOUD_CANNOT_RELEASE',
+        message: 'La nube no puede entregar la venta en su estado actual.',
+      });
+    }
+    const fromGeneration = this.cachedGeneration;
+    this.cachedMode = 'read_only_query';
+    this.cachedWriteEnabled = false;
+    this.cachedActiveOriginId = null;
+    this.cachedGeneration = params.generation;
+    this.cachedAuthorizedBy = params.actorUsername;
+    this.cachedAuthorizedAt = new Date();
+    this.cachedIncidentNotes = params.reason;
+    this.initialized = true;
+    await this.persistCurrentState();
+    await this.recordTransition({
+      fromMode,
+      toMode: 'read_only_query',
+      fromGeneration,
+      toGeneration: params.generation,
+      activeOriginId: null,
+      priorContiguousSequence: this.cachedPriorContiguousSequence,
+      isolationConfirmed: true,
+      actorUsername: params.actorUsername,
+      reason: params.reason,
+    });
   }
 
   beginInFlightWrite(): () => void {
@@ -601,7 +754,7 @@ export class WriteAuthorityService implements OnModuleInit {
       });
     }
 
-    if (mode === 'local') {
+    if (mode === 'local' || mode === 'cloud_primary') {
       if (this.initialized && !this.cachedWriteEnabled) {
         throw new ForbiddenException({
           statusCode: 403,
@@ -942,6 +1095,14 @@ export class WriteAuthorityService implements OnModuleInit {
       );
     }
 
+    if (this.isCloudPrimary()) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CLOUD_ALREADY_SELLING',
+        message: 'La nube ya vende por su cuenta; no hace falta la contingencia.',
+      });
+    }
+
     // Verificar que el servidor local no siga respondiendo con escrituras activas si se suministra URL de verificación
     if (params.localProbeUrl) {
       const stillWritable = await this.checkIfLocalUrlStillAcceptsWrites(
@@ -1152,6 +1313,14 @@ export class WriteAuthorityService implements OnModuleInit {
         'Este cierre de período de contingencia sólo aplica al nodo de Heroku.',
       );
     }
+    if (this.isCloudPrimary()) {
+      throw new ConflictException({
+        statusCode: 409,
+        code: 'CLOUD_ONLY_ACTIVE',
+        message:
+          'El negocio trabaja solo con la nube. Para volver a vender en local, hazlo desde el servidor local.',
+      });
+    }
 
     const fromMode = this.getOperationalMode();
     const fromGen = this.cachedGeneration;
@@ -1296,7 +1465,7 @@ export class WriteAuthorityService implements OnModuleInit {
           ? this.initialized
             ? this.cachedWriteEnabled
             : true
-          : mode === 'contingency'
+          : mode === 'contingency' || mode === 'cloud_primary'
             ? this.cachedWriteEnabled
             : false,
       isDraining: this.isDraining,

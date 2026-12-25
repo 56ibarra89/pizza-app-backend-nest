@@ -11,6 +11,8 @@ import { CloudConnectionController } from './controllers/cloud-connection.contro
 import type { SyncReceiverProfileDto } from './dto/cloud-connection.dto';
 import { SYNC_ENTITY_TYPES } from './entities/sync-payload.types';
 import { CloudConnectionService } from './services/cloud-connection.service';
+import { CloudPrimaryService } from './services/cloud-primary.service';
+import { CloudTransferService } from './services/cloud-transfer.service';
 import { CloudConnectionStore } from './services/cloud-connection.store';
 import type { CloudFullSendService } from './services/cloud-full-send.service';
 import { SyncConfigService } from './services/sync-config.service';
@@ -107,9 +109,11 @@ describe('Conexión con la nube configurada desde el programa', () => {
         getSnapshot: () =>
           options.authority ?? { operationalMode: 'local', writeEnabled: true },
         getEffectiveGeneration: () => 1,
+        isCloudPrimary: () => false,
         probeRemoteAuthority: probe,
       } as unknown as WriteAuthorityService,
       { pepperFingerprint: () => 'misma-huella' } as never,
+      { canStartStandalone: () => Promise.resolve(false) } as never,
     );
     const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
       ok: (options.status ?? 200) < 300,
@@ -374,12 +378,28 @@ describe('Conexión con la nube configurada desde el programa', () => {
       disconnect: jest.fn().mockResolvedValue({}),
       restartFullSend: jest.fn().mockResolvedValue({}),
     };
+    let role = 'sender';
+    const transfer = {
+      handOverToCloud: jest.fn().mockResolvedValue({ mode: 'CLOUD_ONLY' }),
+      cancelHandover: jest.fn().mockResolvedValue({}),
+      bringFromCloud: jest.fn().mockResolvedValue({}),
+      finishReturn: jest.fn().mockResolvedValue({}),
+    };
+    const primary = {
+      startStandalone: jest.fn().mockResolvedValue(undefined),
+    };
     beforeAll(async () => {
       const module = await Test.createTestingModule({
         controllers: [CloudConnectionController],
         providers: [
           RolesGuard,
           { provide: CloudConnectionService, useValue: cloud },
+          { provide: CloudTransferService, useValue: transfer },
+          { provide: CloudPrimaryService, useValue: primary },
+          {
+            provide: SyncConfigService,
+            useValue: { getRole: () => role },
+          },
         ],
       }).compile();
       app = module.createNestApplication();
@@ -436,6 +456,42 @@ describe('Conexión con la nube configurada desde el programa', () => {
         expect.objectContaining(newCloud),
         'ana',
       );
+    });
+
+    it('sólo quien administra puede cambiar cuál servidor vende', async () => {
+      const http = request(app.getHttpServer());
+      for (const path of [
+        'cloud-only',
+        'cloud-only/cancel',
+        'return-to-local',
+        'return-to-local/finish',
+      ]) {
+        await http
+          .post(`/sync/cloud/${path}`)
+          .set('x-role', 'cajero')
+          .set('x-permissions', 'settings.manage')
+          .send(newCloud)
+          .expect(403);
+      }
+      const post = (path: string) =>
+        http
+          .post(`/sync/cloud/${path}`)
+          .set('x-permissions', 'settings.manage');
+      await post('return-to-local').send({ url: 1 }).expect(400);
+      await post('return-to-local').send(newCloud).expect(200);
+      await post('return-to-local/finish').expect(200);
+      await post('cloud-only/cancel')
+        .send({ confirmPreviousCloudIdle: true })
+        .expect(200);
+      await post('cloud-only').expect(200, { mode: 'CLOUD_ONLY' });
+      expect(transfer.handOverToCloud).toHaveBeenCalledWith('ana');
+      expect(primary.startStandalone).not.toHaveBeenCalled();
+
+      role = 'receiver';
+      await post('cloud-only').expect(200);
+      role = 'sender';
+      expect(primary.startStandalone).toHaveBeenCalledWith('ana');
+      expect(transfer.handOverToCloud).toHaveBeenCalledTimes(1);
     });
 
     it('cualquier sesión conoce la dirección, pero no el estado', async () => {
