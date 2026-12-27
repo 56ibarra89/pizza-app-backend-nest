@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFile } from 'child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'util';
 import { AppConfigService } from '../app-config/services/app-config.service';
 import {
@@ -47,6 +48,13 @@ import {
   MAX_BACKUP_UPLOAD_MB,
 } from './backup-upload.config';
 import { getBusinessDateParts } from '../common/time/business-time.util';
+import { requireSecuritySecret } from '../common/security/security-config';
+import {
+  buildRestrictedScript,
+  buildSignatureLine,
+  deriveBackupKey,
+  readSignedDump,
+} from './backup-integrity';
 
 const execFileAsync = promisify(execFile);
 const CONFIG_KEY = 'backup_config';
@@ -191,27 +199,28 @@ export class BackupsService implements OnModuleInit {
   private getDatabaseCredentials() {
     const rawUrl =
       this.configService.get<string>('DATABASE_URL') ||
-      process.env.DATABASE_URL ||
-      'postgresql://postgres:1234@localhost:5432/pizza_app?schema=public';
+      process.env.DATABASE_URL;
 
+    let parsed: URL;
     try {
-      const parsed = new URL(rawUrl);
-      return {
-        host: parsed.hostname || 'localhost',
-        port: parsed.port || '5432',
-        username: decodeURIComponent(parsed.username || 'postgres'),
-        password: decodeURIComponent(parsed.password || ''),
-        database: parsed.pathname.replace(/^\//, '') || 'pizza_app',
-      };
+      parsed = new URL(rawUrl ?? '');
     } catch {
-      return {
-        host: 'localhost',
-        port: '5432',
-        username: 'postgres',
-        password: '',
-        database: 'pizza_app',
-      };
+      // Sin valores de reemplazo: una clave conocida en el código no protege nada.
+      throw new Error('DATABASE_URL falta o no es válida.');
     }
+    return {
+      host: parsed.hostname || 'localhost',
+      port: parsed.port || '5432',
+      username: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database: parsed.pathname.replace(/^\//, '') || 'pizza_app',
+    };
+  }
+
+  private getSignatureKey(): Buffer {
+    return deriveBackupKey(
+      requireSecuritySecret(this.configService, 'PIN_PEPPER'),
+    );
   }
 
   private getDefaultMinFreeDiskMb(): number {
@@ -648,6 +657,13 @@ export class BackupsService implements OnModuleInit {
           );
         throw new Error(message);
       }
+      await fs.promises.appendFile(
+        partialPath,
+        buildSignatureLine(
+          await fs.promises.readFile(partialPath),
+          this.getSignatureKey(),
+        ),
+      );
       fs.renameSync(partialPath, destinationPath);
 
       const stat = fs.statSync(destinationPath);
@@ -936,6 +952,17 @@ export class BackupsService implements OnModuleInit {
         );
       }
 
+      // Se restaura exactamente lo comprobado aquí, aunque el archivo cambie después.
+      const dump = readSignedDump(
+        await fs.promises.readFile(sourcePath),
+        this.getSignatureKey(),
+      );
+      if (!dump) {
+        throw new BadRequestException(
+          'Este respaldo no lleva la firma de este sistema o fue modificado, así que no se restauró. Si es una copia tuya, consulta docs/SEGURIDAD_LOCAL.md.',
+        );
+      }
+
       // 1. Crear Snapshot de Seguridad preventivo obligatorio
       this.logger.warn(
         `Iniciando proceso de restauración desde [${sourceName}]. Generando snapshot preventivo...`,
@@ -950,9 +977,10 @@ export class BackupsService implements OnModuleInit {
       const creds = this.getDatabaseCredentials();
       const psqlPath = this.resolveBinaryPath('psql');
       const transactionalScriptPath =
-        await this.createTransactionalRestoreScript(sourcePath);
+        await this.createTransactionalRestoreScript(dump);
 
       const args = [
+        '-X',
         '-h',
         creds.host,
         '-p',
@@ -1027,10 +1055,7 @@ export class BackupsService implements OnModuleInit {
           `Error al restaurar la base de datos: ${err?.message || 'Error ejecutando psql'}. Tu estado previo quedó respaldado en: ${safetySnapshot.filename}`,
         );
       } finally {
-        if (
-          transactionalScriptPath !== sourcePath &&
-          fs.existsSync(transactionalScriptPath)
-        ) {
+        if (fs.existsSync(transactionalScriptPath)) {
           try {
             fs.unlinkSync(transactionalScriptPath);
           } catch {
@@ -1044,7 +1069,7 @@ export class BackupsService implements OnModuleInit {
   }
 
   private async createTransactionalRestoreScript(
-    sourcePath: string,
+    dump: Buffer,
   ): Promise<string> {
     const tableListSql = BackupsService.REQUIRED_CORE_TABLES.map(
       (tableName) => `'${tableName}'`,
@@ -1067,10 +1092,16 @@ export class BackupsService implements OnModuleInit {
 
     const tempScriptPath = path.join(
       os.tmpdir(),
-      `pizza-restore-tx-${process.pid}-${Date.now()}.sql`,
+      `pizza-restore-tx-${randomUUID()}.sql`,
     );
-    await fs.promises.copyFile(sourcePath, tempScriptPath);
-    await fs.promises.appendFile(tempScriptPath, verificationBlock, 'utf8');
+    await fs.promises.writeFile(
+      tempScriptPath,
+      Buffer.concat([
+        buildRestrictedScript(dump),
+        Buffer.from(verificationBlock, 'utf8'),
+      ]),
+      { flag: 'wx', mode: 0o600 },
+    );
     return tempScriptPath;
   }
 

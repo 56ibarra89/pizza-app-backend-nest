@@ -59,7 +59,7 @@ src/<dominio>/
 
 ### 5. Respaldos y Auditoría Durable
 - **Auditoría (`AuditWriteQueueService`)**: Nunca descartes eventos de auditoría en memoria si falla la base de datos o la cola se llena; persístelos en el spool en disco (`.jsonl`) para reintento automático.
-- **Restauración (`BackupsService`)**. Al cambiar el flujo de restauración, conserva la exclusión mutua y verifica las tablas esenciales dentro de la transacción, antes de confirmar los cambios en la base. Para restaurar con `psql`, utiliza `ON_ERROR_STOP=1` y `--single-transaction` con archivos compatibles con esa transacción. Prueba el flujo en una base aislada.
+- **Restauración (`BackupsService`)**. Al cambiar el flujo de restauración, conserva la exclusión mutua y verifica las tablas esenciales dentro de la transacción, antes de confirmar los cambios en la base. Para restaurar con `psql`, utiliza `ON_ERROR_STOP=1` y `--single-transaction` con archivos compatibles con esa transacción. Prueba el flujo en una base aislada. Solo se restauran copias con firma válida y siempre con `\restrict` ([`backup-integrity.ts`](./src/backups/backup-integrity.ts)).
 
 ---
 

@@ -9,6 +9,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { BackupsService } from './backups.service';
 import { LocalFirstCloudBackupProvider } from './interfaces/cloud-backup-provider.interface';
+import {
+  buildSignatureLine,
+  deriveBackupKey,
+  readSignedDump,
+} from './backup-integrity';
 
 jest.mock('child_process', () => ({
   ...jest.requireActual<typeof childProcess>('child_process'),
@@ -16,6 +21,10 @@ jest.mock('child_process', () => ({
 }));
 
 const DUMP_END = '\n--\n-- PostgreSQL database dump complete\n--\n';
+const PIN_PEPPER = 'clave-de-prueba-con-mas-de-32-caracteres';
+const backupKey = deriveBackupKey(PIN_PEPPER);
+const signed = (sql: string) =>
+  sql + buildSignatureLine(Buffer.from(sql), backupKey);
 const localAuthority = {
   nodeRole: 'sender',
   operationalMode: 'local',
@@ -32,7 +41,10 @@ describe('BackupsService restore safeguards (H03)', () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pizza-backup-test-'));
     validSqlFile = path.join(tempDir, 'restore-source.sql');
     emptySqlFile = path.join(tempDir, 'empty.sql');
-    fs.writeFileSync(validSqlFile, `-- PostgreSQL database dump\nSELECT 1;\n${DUMP_END}`);
+    fs.writeFileSync(
+      validSqlFile,
+      signed(`-- PostgreSQL database dump\nSELECT 1;\n${DUMP_END}`),
+    );
     fs.writeFileSync(emptySqlFile, '');
   });
 
@@ -53,8 +65,10 @@ describe('BackupsService restore safeguards (H03)', () => {
     const configService = {
       get: jest
         .fn()
-        .mockReturnValue(
-          'postgresql://postgres:secret@localhost:5432/pizza_app',
+        .mockImplementation((name: string) =>
+          name === 'PIN_PEPPER'
+            ? PIN_PEPPER
+            : 'postgresql://postgres:secret@localhost:5432/pizza_app',
         ),
     };
     const appConfigService = {
@@ -319,8 +333,10 @@ describe('BackupsService restore safeguards (H03)', () => {
     const configService = {
       get: jest
         .fn()
-        .mockReturnValue(
-          'postgresql://postgres:secret@localhost:5432/pizza_app',
+        .mockImplementation((name: string) =>
+          name === 'PIN_PEPPER'
+            ? PIN_PEPPER
+            : 'postgresql://postgres:secret@localhost:5432/pizza_app',
         ),
     };
     const appConfigService = {
@@ -502,6 +518,34 @@ describe('BackupsService restore safeguards (H03)', () => {
       service.restoreBackup({ filename: 'restore-source.sql' }),
     ).rejects.toThrow(BadRequestException);
     expect(service.generateBackup).not.toHaveBeenCalled();
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it('firma cada copia y rechaza las ajenas o modificadas antes de tocar la base', async () => {
+    const generator = createGenerator();
+    dumpWith(DUMP_END);
+    const item = await generator.generateBackup('MANUAL');
+    const created = fs.readFileSync(
+      path.join(tempDir, 'respaldos', item.filename),
+    );
+    expect(readSignedDump(created, backupKey)?.toString()).toBe(DUMP_END);
+    execFileMock.mockReset();
+
+    const service = createService();
+    const snapshot = jest.spyOn(service, 'generateBackup');
+    const foreign = `\\! calc\nSELECT 1;\n${DUMP_END}`;
+    for (const content of [
+      foreign,
+      foreign + buildSignatureLine(Buffer.from(foreign), Buffer.alloc(32)),
+      signed(foreign).replace('SELECT 1', 'SELECT 2'),
+      `${signed(foreign)}DROP TABLE "User";\n`,
+    ]) {
+      fs.writeFileSync(validSqlFile, content);
+      await expect(
+        service.restoreBackup({ tempFilePath: validSqlFile }),
+      ).rejects.toThrow(/no lleva la firma/);
+    }
+    expect(snapshot).not.toHaveBeenCalled();
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
