@@ -22,3 +22,16 @@ export function getJwtIssuer(config: ConfigService): string {
 export function getJwtAudience(config: ConfigService): string {
   return config.get<string>('JWT_AUDIENCE')?.trim() || 'app-factura';
 }
+
+/**
+ * Entrar sólo con PIN. Está activo en el servidor del negocio y apagado en la nube, que recibe
+ * intentos desde cualquier lugar. PIN_LOGIN_ENABLED permite decidirlo expresamente.
+ */
+export function isPinLoginEnabled(): boolean {
+  const explicit = process.env.PIN_LOGIN_ENABLED?.trim().toLowerCase();
+  if (explicit) return explicit === 'true';
+  return (
+    !process.env.DYNO &&
+    process.env.SYNC_ROLE?.trim().toLowerCase() !== 'receiver'
+  );
+}

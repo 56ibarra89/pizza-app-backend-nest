@@ -310,4 +310,48 @@ describe('UsersService security boundaries', () => {
       service.refreshSessionToken('reset-token'),
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
+
+  it('resume las cuentas y la base que conviene proteger', async () => {
+    const harness = createHarness();
+    const account = (
+      username: string,
+      role: string,
+      passwordHash?: string,
+    ) => ({
+      username,
+      role,
+      pinLookup: `pin-lookup:${username}`,
+      passwordHash: passwordHash ?? null,
+    });
+    Object.assign(harness.prisma.user, {
+      findMany: jest
+        .fn()
+        .mockResolvedValue([
+          account('ana', 'ADMIN', 'hash'),
+          account('111222', 'CAJERO'),
+        ]),
+    });
+    Object.assign(harness.prisma, {
+      $queryRaw: jest.fn().mockResolvedValue([{ rolsuper: true }]),
+    });
+    const previous = process.env.SEED_ADMIN_PIN;
+    try {
+      process.env.SEED_ADMIN_PIN = '111222';
+      const review = await harness.service.getSecurityReview();
+      expect(review).toEqual({
+        activeUsers: 2,
+        activeAdmins: 1,
+        usersWithoutPassword: ['111222'],
+        initialPinInUse: true,
+        databaseSuperuser: true,
+      });
+      delete process.env.SEED_ADMIN_PIN;
+      expect((await harness.service.getSecurityReview()).initialPinInUse).toBe(
+        false,
+      );
+    } finally {
+      if (previous === undefined) delete process.env.SEED_ADMIN_PIN;
+      else process.env.SEED_ADMIN_PIN = previous;
+    }
+  });
 });

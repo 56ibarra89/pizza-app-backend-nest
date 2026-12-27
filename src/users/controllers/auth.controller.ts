@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req } from '@nestjs/common';
+import { Body, Controller, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UsersService } from '../services/users.service';
@@ -6,6 +6,8 @@ import { AuthLoginDto } from '../dto/auth-login.dto';
 import { AuthPinLoginDto } from '../dto/auth-pin-login.dto';
 import { AuthForgotPasswordDto } from '../dto/auth-forgot-password.dto';
 import { AuthResetPasswordDto } from '../dto/auth-reset-password.dto';
+import { PinLoginGuard } from '../guards/pin-login.guard';
+import { isPinLoginEnabled } from '../../common/security/security-config';
 import { Public } from '../../common/decorators/public.decorator';
 import { AllowInReadOnlyQueryMode } from '../../common/decorators/allow-in-read-only-query-mode.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -63,9 +65,16 @@ export class AuthController {
 
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   @Public()
+  @UseGuards(PinLoginGuard)
   @Post('pin')
-  loginWithPin(@Body() dto: AuthPinLoginDto, @Req() request: Request) {
-    return this.users.loginWithPin(dto.pin, requestSource(request));
+  async loginWithPin(@Body() dto: AuthPinLoginDto, @Req() request: Request) {
+    const result = await this.users.loginWithPin(
+      dto.pin,
+      requestSource(request),
+    );
+    if (!result || isPinLoginEnabled()) return result;
+    // Autorizar una acción no debe entregar la sesión de quien autoriza.
+    return { ...result, access_token: undefined, refresh_token: undefined };
   }
 
   @Throttle({ default: { limit: 3, ttl: 60000 } })

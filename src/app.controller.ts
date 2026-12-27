@@ -2,6 +2,7 @@ import { Controller, Get, Optional } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { AppService } from './app.service';
 import { Public } from './common/decorators/public.decorator';
+import { isPinLoginEnabled } from './common/security/security-config';
 import {
   DEFAULT_CONTINGENCY_ALLOWED_OPERATIONS,
   WriteAuthorityService,
@@ -53,6 +54,7 @@ export class AppController {
       diskFenceActive: snap?.diskFenceActive ?? false,
       uncertainTableCount: snap?.uncertainTableIds.length ?? 0,
       uncertainShiftCount: snap?.uncertainShiftIds.length ?? 0,
+      pinLoginEnabled: isPinLoginEnabled(),
       timestamp: new Date().toISOString(),
     };
   }

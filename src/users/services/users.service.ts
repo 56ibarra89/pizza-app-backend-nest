@@ -25,6 +25,7 @@ import { UserRoleDto } from '../dto/user-role.dto';
 import { UserLockoutService } from './user-lockout.service';
 import { PasswordResetEmailService } from './password-reset-email.service';
 import { PinHasherService } from '../../common/security/pin-hasher.service';
+import type { UserSecurityReviewDto } from '../dto/user-security-review.dto';
 import type { UpdateOwnProfileDto } from '../dto/update-own-profile.dto';
 import { PinAttemptService } from '../../common/security/pin-attempt.service';
 import { createHash } from 'node:crypto';
@@ -394,6 +395,40 @@ export class UsersService {
       lockoutLevel: 0,
       lockedUntil: null,
     });
+  }
+
+  /** Riesgos de las cuentas y de la base que sólo un administrador puede corregir. */
+  async getSecurityReview(): Promise<UserSecurityReviewDto> {
+    const initialPin = process.env.SEED_ADMIN_PIN?.trim();
+    const [users, databaseRole] = await Promise.all([
+      this.prisma.user.findMany({
+        where: { isActive: true },
+        select: {
+          username: true,
+          role: true,
+          pinLookup: true,
+          passwordHash: true,
+        },
+        orderBy: { username: 'asc' },
+      }),
+      this.prisma.$queryRaw<
+        { rolsuper: boolean }[]
+      >`SELECT rolsuper FROM pg_roles WHERE rolname = current_user`,
+    ]);
+    const initialLookup = initialPin
+      ? this.pinHasher.lookup(initialPin)
+      : undefined;
+    return {
+      activeUsers: users.length,
+      activeAdmins: users.filter((user) => user.role === 'ADMIN').length,
+      usersWithoutPassword: users
+        .filter((user) => !user.passwordHash)
+        .map((user) => user.username),
+      initialPinInUse:
+        initialLookup !== undefined &&
+        users.some((user) => user.pinLookup === initialLookup),
+      databaseSuperuser: databaseRole[0]?.rolsuper === true,
+    };
   }
 
   async loginWithPassword(params: {

@@ -117,6 +117,12 @@ export class UsersController {
     return this.users.getDeliveryStats(date);
   }
 
+  @Get('security-review')
+  @Permissions('users.manage')
+  getSecurityReview() {
+    return this.users.getSecurityReview();
+  }
+
   @Get(':id')
   @Permissions('users.read')
   @Roles(...AUTHENTICATED_ROLES)
