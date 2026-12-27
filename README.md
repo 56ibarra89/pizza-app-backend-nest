@@ -167,6 +167,8 @@ npm run db:setup
 npm run start:dev
 ```
 
+Antes de usar el sistema con datos reales, sigue [Seguridad del servidor local](docs/SEGURIDAD_LOCAL.md).
+
 ---
 
 ## 🐳 Ejecución con Docker
