@@ -296,6 +296,9 @@ export class PrismaUsersRepository implements IUsersRepository {
       themePreference?: string;
       tokenVersion?: number;
       workDays?: string[];
+      secondFactorSecret?: string | null;
+      secondFactorLastStep?: number | null;
+      secondFactorRecovery?: string[];
     },
   ): Promise<UserEntity> {
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -370,6 +373,9 @@ export class PrismaUsersRepository implements IUsersRepository {
           themePreference: data.themePreference,
           tokenVersion:
             data.tokenVersion === undefined ? undefined : { increment: 1 },
+          secondFactorSecret: data.secondFactorSecret,
+          secondFactorLastStep: data.secondFactorLastStep,
+          secondFactorRecovery: data.secondFactorRecovery,
           workDays: data.workDays as any,
         },
         include: { extraDays: true, accessRole: true },
@@ -397,6 +403,7 @@ export class PrismaUsersRepository implements IUsersRepository {
     pinHash: string | null;
     pinLookup: string | null;
     passwordHash: string | null;
+    secondFactorSecret: string | null;
     role: import('@prisma/client').UserRole;
     accessRoleId: string | null;
     accessRole?: { id: string; name: string } | null;
@@ -420,6 +427,7 @@ export class PrismaUsersRepository implements IUsersRepository {
       lastName: u.lastName,
       pinHash: u.pinHash ?? undefined,
       passwordHash: u.passwordHash ?? undefined,
+      secondFactorEnabled: Boolean(u.secondFactorSecret),
       role: fromDbRole(u.role),
       accessRoleId: u.accessRoleId ?? undefined,
       accessRoleName: u.accessRole?.name,

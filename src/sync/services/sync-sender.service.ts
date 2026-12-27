@@ -417,7 +417,14 @@ export class SyncSenderService {
 
     const users = await this.prisma.user.findMany({
       where: { id: { in: targets.map((event) => event.entityId) } },
-      select: { id: true, passwordHash: true, pinHash: true, pinLookup: true },
+      select: {
+        id: true,
+        passwordHash: true,
+        pinHash: true,
+        pinLookup: true,
+        secondFactorSecret: true,
+        secondFactorRecovery: true,
+      },
     });
     const byId = new Map(users.map((user) => [user.id, user]));
     for (const event of targets) {
@@ -428,6 +435,10 @@ export class SyncSenderService {
         pinHash: user.pinHash,
         pinLookup: user.pinLookup,
         pinPepperFingerprint: this.pinHasher?.pepperFingerprint() ?? null,
+        secondFactor: {
+          secret: user.secondFactorSecret,
+          recovery: user.secondFactorRecovery,
+        },
       };
       event.payload = { ...event.payload, credentials };
     }

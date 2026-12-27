@@ -114,6 +114,8 @@ describe('Sincronización de usuarios y roles', () => {
               passwordHash: 'hash-clave',
               pinHash: 'hash-pin',
               pinLookup: 'indice-pin',
+              secondFactorSecret: 'v1.cifrado',
+              secondFactorRecovery: ['huella'],
             },
           ]),
         },
@@ -132,6 +134,7 @@ describe('Sincronización de usuarios y roles', () => {
       pinHash: 'hash-pin',
       pinLookup: 'indice-pin',
       pinPepperFingerprint: pinHasher.pepperFingerprint(),
+      secondFactor: { secret: 'v1.cifrado', recovery: ['huella'] },
     });
     expect(row.payload).not.toHaveProperty('credentials');
   });
@@ -294,6 +297,69 @@ describe('Sincronización de usuarios y roles', () => {
       expect('tokenVersion' in tx.user.upsert.mock.calls[0][0].update).toBe(
         closesSessions,
       );
+    });
+
+    describe('código del teléfono', () => {
+      const receiveSecondFactor = async (
+        current: string | null,
+        secondFactor?: { secret: string | null; recovery: string[] },
+        pepper = 'a',
+      ) => {
+        const { tx, receive } = cloud({
+          ...sameAccount,
+          secondFactorSecret: current,
+        });
+        await receive(
+          payload({
+            credentials: {
+              passwordHash: 'clave-local',
+              pinHash: null,
+              pinLookup: null,
+              pinPepperFingerprint: hasher(pepper).pepperFingerprint(),
+              secondFactor,
+            },
+          }),
+        );
+        return tx.user.upsert.mock.calls[0][0].update as Record<
+          string,
+          unknown
+        >;
+      };
+
+      it('al activarlo llega a la nube y cierra las sesiones abiertas', async () => {
+        expect(
+          await receiveSecondFactor(null, { secret: 'v1.a', recovery: ['h'] }),
+        ).toMatchObject({
+          secondFactorSecret: 'v1.a',
+          secondFactorLastStep: null,
+          secondFactorRecovery: ['h'],
+          tokenVersion: { increment: 1 },
+        });
+      });
+
+      it('al quitarlo en el negocio también se quita en la nube', async () => {
+        expect(
+          await receiveSecondFactor('v1.a', { secret: null, recovery: [] }),
+        ).toMatchObject({
+          secondFactorSecret: null,
+          secondFactorRecovery: [],
+        });
+      });
+
+      it.each([
+        ['no cambió', { secret: 'v1.a', recovery: ['usado'] }, 'a'],
+        ['el origen es una versión anterior', undefined, 'a'],
+        ['la clave es de otro PIN_PEPPER', { secret: 'v1.b', recovery: [] }, 'b'],
+      ])('conserva el de la nube si %s', async (_case, incoming, pepper) => {
+        const update = await receiveSecondFactor('v1.a', incoming, pepper);
+        for (const field of [
+          'secondFactorSecret',
+          'secondFactorRecovery',
+          'tokenVersion',
+        ]) {
+          expect(update).not.toHaveProperty(field);
+        }
+      });
     });
 
     it('aparta y desactiva otra cuenta con el mismo nombre de usuario', async () => {

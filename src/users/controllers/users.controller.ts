@@ -13,9 +13,16 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { UsersService } from '../services/users.service';
 import { CreateUserDto } from '../dto/create-user.dto';
 import { UpdateUserDto } from '../dto/update-user.dto';
+import {
+  DisableSecondFactorDto,
+  EnableSecondFactorDto,
+  SecondFactorPasswordDto,
+} from '../dto/second-factor.dto';
+import { SecondFactorService } from '../services/second-factor.service';
 import { UpdateOwnProfileDto } from '../dto/update-own-profile.dto';
 import { toUserResponseDto } from '../mappers/users.mapper';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -42,7 +49,10 @@ const AUTHENTICATED_ROLES = [
 @Roles(UserRoleDto.admin)
 @Controller('users')
 export class UsersController {
-  constructor(private readonly users: UsersService) {}
+  constructor(
+    private readonly users: UsersService,
+    private readonly secondFactor: SecondFactorService,
+  ) {}
 
   @Get('drivers')
   @Permissions('users.directory')
@@ -171,6 +181,35 @@ export class UsersController {
   ) {
     const updated = await this.users.updateOwnProfile(user.id, dto);
     return toUserResponseDto(updated);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('me/second-factor/prepare')
+  prepareSecondFactor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: SecondFactorPasswordDto,
+  ) {
+    return this.secondFactor.prepare(user.id, dto.currentPassword);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('me/second-factor/enable')
+  enableSecondFactor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: EnableSecondFactorDto,
+  ) {
+    return this.secondFactor.enable(user.id, dto);
+  }
+
+  /** Para cualquier rol: quien deja de ser administrador puede quitarlo. */
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Post('me/second-factor/disable')
+  @Roles(...AUTHENTICATED_ROLES)
+  disableSecondFactor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: DisableSecondFactorDto,
+  ) {
+    return this.secondFactor.disable(user.id, dto);
   }
 
   @Patch(':id')

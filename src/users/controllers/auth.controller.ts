@@ -59,6 +59,7 @@ export class AuthController {
     return this.users.loginWithPassword({
       identifier: dto.identifier,
       password: dto.password,
+      passcode: dto.passcode,
       source: requestSource(request),
     });
   }

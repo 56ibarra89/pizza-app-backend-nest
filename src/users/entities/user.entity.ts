@@ -8,6 +8,7 @@ export interface UserEntity {
   lastName: string;
   pinHash?: string;
   passwordHash?: string;
+  secondFactorEnabled?: boolean;
   role: UserRoleDto;
   accessRoleId?: string;
   accessRoleName?: string;

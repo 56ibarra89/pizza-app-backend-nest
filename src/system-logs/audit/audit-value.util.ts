@@ -27,6 +27,7 @@ const SENSITIVE_COMPOUND_KEYS = new Set([
   'creditcard',
   'cardnumber',
   'apikey',
+  'recoverycodes',
 ]);
 
 const MAX_DEPTH = 6;

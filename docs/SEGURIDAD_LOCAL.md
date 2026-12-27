@@ -44,6 +44,21 @@ El PIN abre sesión sólo en el servidor del negocio. En la nube (`SYNC_ROLE=rec
 
 Antes de trabajar con «Solo nube», asigna contraseña a cada persona que vaya a entrar. `PIN_LOGIN_ENABLED=true` permite el PIN en la nube durante una emergencia; quítalo al terminar.
 
+## Código del teléfono
+
+Un administrador puede activar en **Mi cuenta > Seguridad** un segundo código para entrar en la nube. Se genera en su teléfono con Google Authenticator, Microsoft Authenticator u otra aplicación compatible (TOTP, RFC 6238). El servidor del negocio no lo pide.
+
+Se activa en el servidor del negocio y llega a la nube con la sincronización de cuentas. Los dos servidores necesitan el mismo `PIN_PEPPER`, porque la clave viaja y se guarda cifrada con él.
+
+Si se pierde el teléfono:
+
+1. En el servidor del negocio, entra con tu PIN y quítalo en **Mi cuenta** con tu contraseña. También se quita en la nube.
+2. Si el negocio no tiene conexión, entra en la nube con uno de los códigos de recuperación. Cada uno sirve una sola vez.
+
+Actualiza primero la nube y después el servidor del negocio. Si se activa mientras la nube tiene una versión anterior, quítalo y vuelve a activarlo cuando esté actualizada.
+
+`PIN_LOGIN_ENABLED=true` también permite entrar en la nube sin este código. Los scripts que entran en la nube con usuario y contraseña necesitan una cuenta que no lo tenga activo.
+
 ## Cuentas
 
-Administración > Cuentas avisa si el PIN de la instalación sigue activo, si todas las cuentas son de administrador, si alguna no tiene contraseña o si la API usa el superusuario. Después de cambiar el PIN inicial, borra `SEED_ADMIN_PIN` y `SEED_ADMIN_PASSWORD` de `.env`.
+Administración > Cuentas avisa si el PIN de la instalación sigue activo, si todas las cuentas son de administrador, si alguna no tiene contraseña, si un administrador no activó el código del teléfono o si la API usa el superusuario. Después de cambiar el PIN inicial, borra `SEED_ADMIN_PIN` y `SEED_ADMIN_PASSWORD` de `.env`.

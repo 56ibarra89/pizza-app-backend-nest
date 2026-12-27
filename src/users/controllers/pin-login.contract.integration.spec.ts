@@ -9,6 +9,7 @@ import { AppController } from '../../app.controller';
 import { AppService } from '../../app.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { SecondFactorService } from '../services/second-factor.service';
 import { UsersService } from '../services/users.service';
 import { AuthController } from './auth.controller';
 import { UsersController } from './users.controller';
@@ -22,8 +23,12 @@ class TestJwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       secretOrKey: SECRET,
     });
   }
-  validate(payload: { permissions?: string[] }) {
-    return { id: 'u1', role: 'admin', permissions: payload.permissions ?? [] };
+  validate(payload: { permissions?: string[]; role?: string }) {
+    return {
+      id: 'u1',
+      role: payload.role ?? 'admin',
+      permissions: payload.permissions ?? [],
+    };
   }
 }
 
@@ -36,6 +41,12 @@ describe('Entrada con PIN y revisión de seguridad', () => {
     access_token: 'sesion',
     refresh_token: 'renovacion',
   });
+  const loginWithPassword = jest.fn().mockResolvedValue({ success: false });
+  const secondFactor = {
+    prepare: jest.fn().mockResolvedValue({ secret: 'x' }),
+    enable: jest.fn().mockResolvedValue({ recoveryCodes: [] }),
+    disable: jest.fn().mockResolvedValue({ success: true }),
+  };
   const getSecurityReview = jest.fn().mockResolvedValue({ activeUsers: 3 });
   const bearer = (permissions: string[] = []) =>
     `Bearer ${new JwtService({ secret: SECRET }).sign({ permissions })}`;
@@ -55,8 +66,9 @@ describe('Entrada con PIN y revisión de seguridad', () => {
         { provide: APP_GUARD, useClass: RolesGuard },
         {
           provide: UsersService,
-          useValue: { loginWithPin, getSecurityReview },
+          useValue: { loginWithPin, loginWithPassword, getSecurityReview },
         },
+        { provide: SecondFactorService, useValue: secondFactor },
       ],
     }).compile();
     app = module.createNestApplication();
@@ -125,5 +137,42 @@ describe('Entrada con PIN y revisión de seguridad', () => {
         .set('Authorization', authorization);
     await review(bearer(['users.read'])).expect(403);
     await review(bearer(['users.manage'])).expect(200, { activeUsers: 3 });
+  });
+
+  it('la entrada acepta el código del teléfono sin espacios', async () => {
+    await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ identifier: 'fran', password: 'x', passcode: '123 456' })
+      .expect(201);
+    expect(loginWithPassword).toHaveBeenCalledWith(
+      expect.objectContaining({ passcode: '123456' }),
+    );
+  });
+
+  it('sólo un administrador activa el código; cualquiera puede quitar el suyo', async () => {
+    const call = (action: string, role: string | null, body: object) => {
+      const post = request(app.getHttpServer()).post(
+        `/users/me/second-factor/${action}`,
+      );
+      if (role) {
+        const token = new JwtService({ secret: SECRET }).sign({ role });
+        void post.set('Authorization', `Bearer ${token}`);
+      }
+      return post.send(body);
+    };
+    const password = { currentPassword: 'x' };
+    const activation = {
+      ...password,
+      secret: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+      passcode: '123456',
+    };
+    await call('prepare', null, password).expect(401);
+    await call('prepare', 'cajero', password).expect(403);
+    await call('enable', 'cajero', activation).expect(403);
+    await call('prepare', 'admin', password).expect(201);
+    await call('enable', 'admin', { ...activation, secret: 'corta' }).expect(400);
+    await call('enable', 'admin', activation).expect(201);
+    expect(secondFactor.enable).toHaveBeenCalledWith('u1', activation);
+    await call('disable', 'cajero', password).expect(201);
   });
 });

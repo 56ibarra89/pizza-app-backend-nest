@@ -384,6 +384,8 @@ export interface UserCredentialsSyncV1 {
   pinHash: string | null;
   pinLookup: string | null;
   pinPepperFingerprint: string | null;
+  /** Ausente en servidores anteriores. Con `secret: null` la cuenta no lo usa. */
+  secondFactor?: { secret: string | null; recovery: string[] };
 }
 
 export interface UserSyncPayloadV1 {

@@ -9,6 +9,7 @@ export function toUserResponseDto(entity: UserEntity): UserResponseDto {
     firstName: entity.firstName,
     lastName: entity.lastName,
     hasPin: Boolean(entity.pinHash),
+    secondFactorEnabled: Boolean(entity.secondFactorEnabled),
     role: entity.role,
     accessRoleId: entity.accessRoleId,
     accessRoleName: entity.accessRoleName,

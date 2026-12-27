@@ -2130,6 +2130,10 @@ export class SyncReceiverService {
 
     const existing = await tx.user.findUnique({ where: { id: payload.id } });
     const credentials = this.resolveReplicableCredentials(payload);
+    const secondFactor = this.resolveSecondFactor(
+      payload,
+      existing?.secondFactorSecret ?? null,
+    );
     await this.releaseUserUniqueValues(tx, payload, credentials.pinLookup);
 
     const common = {
@@ -2143,6 +2147,7 @@ export class SyncReceiverService {
       themePreference: payload.themePreference,
       workDays: payload.workDays ?? [],
       ...credentials,
+      ...secondFactor,
     };
     const invalidatesSessions =
       existing !== null &&
@@ -2152,7 +2157,9 @@ export class SyncReceiverService {
         (credentials.passwordHash !== undefined &&
           credentials.passwordHash !== existing.passwordHash) ||
         (credentials.pinHash !== undefined &&
-          credentials.pinHash !== existing.pinHash));
+          credentials.pinHash !== existing.pinHash) ||
+        // Las sesiones abiertas sin código dejan de servir al activarlo.
+        Boolean(secondFactor.secondFactorSecret));
 
     await tx.user.upsert({
       where: { id: payload.id },
@@ -2237,6 +2244,38 @@ export class SyncReceiverService {
             pinLookup: incoming.pinLookup as string,
           }
         : {}),
+    };
+  }
+
+  /**
+   * A diferencia de las demás credenciales, desactivarlo en el origen también lo quita aquí:
+   * es la forma de recuperar el acceso si se pierde el teléfono. Si no cambió, se conserva
+   * lo que esta copia ya anotó como usado.
+   */
+  private resolveSecondFactor(
+    payload: UserSyncPayloadV1,
+    current: string | null,
+  ): {
+    secondFactorSecret?: string | null;
+    secondFactorLastStep?: null;
+    secondFactorRecovery?: string[];
+  } {
+    const incoming = payload.credentials?.secondFactor;
+    if (!incoming || incoming.secret === current) return {};
+    if (
+      incoming.secret &&
+      payload.credentials?.pinPepperFingerprint !==
+        this.pinHasher?.pepperFingerprint()
+    ) {
+      this.logger.warn(
+        `Segundo código del usuario ${payload.id} no replicado: PIN_PEPPER es distinto en cada servidor.`,
+      );
+      return {};
+    }
+    return {
+      secondFactorSecret: incoming.secret,
+      secondFactorLastStep: null,
+      secondFactorRecovery: incoming.secret ? incoming.recovery : [],
     };
   }
 

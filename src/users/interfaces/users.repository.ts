@@ -67,6 +67,9 @@ export interface IUsersRepository {
       themePreference?: string;
       tokenVersion?: number;
       workDays?: string[];
+      secondFactorSecret?: string | null;
+      secondFactorLastStep?: number | null;
+      secondFactorRecovery?: string[];
     },
   ): Promise<UserEntity>;
 

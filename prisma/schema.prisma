@@ -27,6 +27,9 @@ model User {
   themePreference          String                  @default("light")
   tokenVersion             Int                     @default(0)
   passwordResetRequestedAt DateTime?
+  secondFactorSecret       String?
+  secondFactorLastStep     Int?
+  secondFactorRecovery     String[]                @default([])
   workDays                 WeekDay[]               @default([])
   createdAt                DateTime                @default(now())
   updatedAt                DateTime                @updatedAt

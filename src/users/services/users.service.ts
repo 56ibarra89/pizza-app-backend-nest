@@ -22,6 +22,8 @@ import type { CreateUserDto } from '../dto/create-user.dto';
 import type { UpdateUserDto } from '../dto/update-user.dto';
 import { PasswordHasherService } from './password-hasher.service';
 import { UserRoleDto } from '../dto/user-role.dto';
+import { SecondFactorService } from './second-factor.service';
+import { isCloudServer } from '../../common/security/security-config';
 import { UserLockoutService } from './user-lockout.service';
 import { PasswordResetEmailService } from './password-reset-email.service';
 import { PinHasherService } from '../../common/security/pin-hasher.service';
@@ -112,6 +114,7 @@ export class UsersService {
     private readonly accessControl: AccessControlService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
     @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
+    @Optional() private readonly secondFactor?: SecondFactorService,
   ) {}
 
   private emitSocketRevalidation(
@@ -408,6 +411,7 @@ export class UsersService {
           role: true,
           pinLookup: true,
           passwordHash: true,
+          secondFactorSecret: true,
         },
         orderBy: { username: 'asc' },
       }),
@@ -424,6 +428,9 @@ export class UsersService {
       usersWithoutPassword: users
         .filter((user) => !user.passwordHash)
         .map((user) => user.username),
+      adminsWithoutSecondFactor: users
+        .filter((user) => user.role === 'ADMIN' && !user.secondFactorSecret)
+        .map((user) => user.username),
       initialPinInUse:
         initialLookup !== undefined &&
         users.some((user) => user.pinLookup === initialLookup),
@@ -434,9 +441,11 @@ export class UsersService {
   async loginWithPassword(params: {
     identifier: string;
     password: string;
+    passcode?: string;
     source?: string;
   }): Promise<{
     success: boolean;
+    secondFactorRequired?: boolean;
     username?: string;
     role?: UserRoleDto;
     email?: string;
@@ -479,6 +488,20 @@ export class UsersService {
         this.authAttempts.registerFailure(sourceScope),
       ]);
       return { success: false };
+    }
+
+    if (user.secondFactorEnabled && isCloudServer()) {
+      // Pedir el código no reinicia los intentos fallidos: eso sólo lo hace una entrada completa.
+      if (!params.passcode) {
+        return { success: false, secondFactorRequired: true };
+      }
+      if (!(await this.secondFactor?.verify(user.id, params.passcode))) {
+        await Promise.all([
+          this.repo.registerFailedLoginAttempt(user.id),
+          this.authAttempts.registerFailure(sourceScope),
+        ]);
+        return { success: false, secondFactorRequired: true };
+      }
     }
 
     await Promise.all([

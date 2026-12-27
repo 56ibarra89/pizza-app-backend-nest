@@ -7,6 +7,7 @@ export interface UserResponseDto {
   firstName: string;
   lastName: string;
   hasPin?: boolean;
+  secondFactorEnabled?: boolean;
   role: UserRoleDto;
   accessRoleId?: string;
   accessRoleName?: string;

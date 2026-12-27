@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
 import { UsersController } from './users.controller';
+import { SecondFactorService } from '../services/second-factor.service';
 import { UsersService } from '../services/users.service';
 import { RolesGuard } from '../../common/guards/roles.guard';
 
@@ -21,6 +22,7 @@ describe('Drivers HTTP contract', () => {
             getActiveWaiters: listWaiters,
           },
         },
+        { provide: SecondFactorService, useValue: {} },
       ],
     }).compile();
     app = module.createNestApplication();

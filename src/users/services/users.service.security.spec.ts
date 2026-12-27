@@ -64,6 +64,11 @@ describe('UsersService security boundaries', () => {
     const lockoutService = {
       assertCanAuthenticate: jest.fn(),
     };
+    const secondFactor = {
+      verify: jest.fn((_id: string, code: string) =>
+        Promise.resolve(code === '123456'),
+      ),
+    };
     const mailer = { sendMail: jest.fn(() => Promise.resolve()) };
     const service = new UsersService(
       repo as any,
@@ -76,9 +81,13 @@ describe('UsersService security boundaries', () => {
       pinHasher as any,
       authAttempts as any,
       { authorizationForUser: jest.fn() } as any,
+      undefined,
+      undefined,
+      secondFactor as any,
     );
     return {
       service,
+      secondFactor,
       repo,
       hasher,
       pinHasher,
@@ -147,6 +156,75 @@ describe('UsersService security boundaries', () => {
     expect(repo.registerSuccessfulLogin).toHaveBeenCalledWith(user.id);
     expect(authAttempts.assertAllowed).toHaveBeenCalledTimes(1);
     expect(authAttempts.registerSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  describe('código del teléfono', () => {
+    const initialEnv = { ...process.env };
+    beforeEach(() => {
+      delete process.env.DYNO;
+      process.env.SYNC_ROLE = 'receiver';
+    });
+    afterEach(() => {
+      process.env = { ...initialEnv };
+    });
+    const enter = async (passcode?: string, enabled = true) => {
+      const harness = createHarness();
+      harness.repo.findByIdentifier.mockResolvedValue({
+        ...user,
+        secondFactorEnabled: enabled,
+      });
+      const result = await harness.service.loginWithPassword({
+        identifier: 'cashier',
+        password: 'Current1!',
+        passcode,
+      });
+      return { ...harness, result };
+    };
+
+    it('la nube lo pide sin abrir sesión ni reiniciar los intentos fallidos', async () => {
+      const { result, repo, authAttempts, jwtService } = await enter();
+      expect(result).toEqual({ success: false, secondFactorRequired: true });
+      expect(jwtService.sign).not.toHaveBeenCalled();
+      expect(repo.registerSuccessfulLogin).not.toHaveBeenCalled();
+      expect(authAttempts.registerSuccess).not.toHaveBeenCalled();
+    });
+
+    it('un código incorrecto cuenta como intento fallido', async () => {
+      const { result, repo, authAttempts, jwtService } = await enter('000000');
+      expect(result).toEqual({ success: false, secondFactorRequired: true });
+      expect(jwtService.sign).not.toHaveBeenCalled();
+      expect(repo.registerFailedLoginAttempt).toHaveBeenCalledWith(user.id);
+      expect(authAttempts.registerFailure).toHaveBeenCalledTimes(1);
+    });
+
+    it('entra con el código correcto', async () => {
+      const { result, repo } = await enter('123456');
+      expect(result.success).toBe(true);
+      expect(repo.registerSuccessfulLogin).toHaveBeenCalledTimes(1);
+    });
+
+    it('con la contraseña incorrecta no revela que la cuenta lo usa', async () => {
+      const harness = createHarness();
+      harness.repo.findByIdentifier.mockResolvedValue({
+        ...user,
+        secondFactorEnabled: true,
+      });
+      harness.hasher.verify.mockResolvedValue(false);
+      expect(
+        await harness.service.loginWithPassword({
+          identifier: 'cashier',
+          password: 'mala',
+        }),
+      ).toEqual({ success: false });
+    });
+
+    it('no se pide a quien no lo activó ni en el servidor del negocio', async () => {
+      expect((await enter(undefined, false)).result.success).toBe(true);
+      process.env.SYNC_ROLE = 'sender';
+      const { result, secondFactor } = await enter();
+      expect(result.success).toBe(true);
+      expect(secondFactor.verify).not.toHaveBeenCalled();
+    });
   });
 
   it('atomically consumes a password reset token only once', async () => {
@@ -342,6 +420,7 @@ describe('UsersService security boundaries', () => {
         activeUsers: 2,
         activeAdmins: 1,
         usersWithoutPassword: ['111222'],
+        adminsWithoutSecondFactor: ['ana'],
         initialPinInUse: true,
         databaseSuperuser: true,
       });
