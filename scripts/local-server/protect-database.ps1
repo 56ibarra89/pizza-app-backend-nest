@@ -20,12 +20,13 @@ if (-not $EnvFile) { $EnvFile = Join-Path (Resolve-Path (Join-Path $PSScriptRoot
 if ($RoleName -cnotmatch '^[a-z][a-z0-9_]{2,40}$') { throw "Nombre de usuario no válido: $RoleName" }
 
 $envText = [IO.File]::ReadAllText($EnvFile)
+# Si una clave se repite vale la última, igual que en la API.
 function Get-EnvMatch([string]$Name) {
-  [regex]::Matches($envText, "(?m)^(?<key>[ \t]*$Name[ \t]*=[ \t]*)(?<quote>[""']?)(?<value>[^""'\r\n]+?)\k<quote>[ \t]*(?=\r?$)")
+  [regex]::Matches($envText, "(?m)^(?<key>[ \t]*$Name[ \t]*=[ \t]*)(?<quote>[""']?)(?<value>[^""'\r\n]+?)\k<quote>[ \t]*(?=\r?$)") | Select-Object -Last 1
 }
 $urlMatch = Get-EnvMatch "DATABASE_URL"
-if ($urlMatch.Count -ne 1) { throw "$EnvFile debe tener una sola línea DATABASE_URL." }
-$url = [Uri]$urlMatch[0].Groups["value"].Value
+if (-not $urlMatch) { throw "$EnvFile no tiene DATABASE_URL." }
+$url = [Uri]$urlMatch.Groups["value"].Value
 if ($url.Host -notin "localhost", "127.0.0.1", "[::1]") { throw "Este comando sólo protege una base de este equipo." }
 $userParts = $url.UserInfo.Split(":", 2)
 $currentUser = [Uri]::UnescapeDataString($userParts[0])
@@ -35,7 +36,7 @@ $port = if ($url.Port -gt 0) { $url.Port } else { 5432 }
 
 if (-not $PsqlPath) {
   $configured = Get-EnvMatch "PSQL_PATH"
-  $PsqlPath = if ($configured.Count) { $configured[0].Groups["value"].Value } else { "psql.exe" }
+  $PsqlPath = if ($configured) { $configured.Groups["value"].Value } else { "psql.exe" }
 }
 
 function Invoke-Sql([string]$User, [string]$Password, [string]$Sql) {
@@ -125,7 +126,7 @@ if ($foreign -ne "0") { throw "Quedaron $foreign tablas sin transferir. No se ca
 
 # 3. Configuración nueva, lista para sustituir a la actual.
 $newUrl = "postgresql://${RoleName}:$rolePassword@$($url.Authority)$($url.PathAndQuery)"
-$value = $urlMatch[0].Groups["value"]
+$value = $urlMatch.Groups["value"]
 $newText = $envText.Remove($value.Index, $value.Length).Insert($value.Index, $newUrl)
 $pendingEnv = "$EnvFile.nuevo"
 [IO.File]::WriteAllText($pendingEnv, $newText, (New-Object Text.UTF8Encoding($false)))
