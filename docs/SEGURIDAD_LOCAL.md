@@ -38,6 +38,35 @@ node scripts/sign-backup.mjs storage/backups/<respaldo.sql>
 
 Guarda `PIN_PEPPER` fuera del equipo. En otro servidor con el mismo valor, las copias se restauran sin más pasos. Con otro valor hay que firmarlas allí y volver a asignar los PIN.
 
+## Copia cifrada fuera del equipo
+
+Cada cinco minutos, el servidor del negocio compara sus respaldos con un cubo privado de Cloudflare R2 y sube los que falten. Salen comprimidos y cifrados (AES-256-GCM) con una clave que se obtiene de `PIN_PEPPER`. Sin internet, el respaldo local se hace igual y la copia sale cuando vuelve la conexión. Si un respaldo lleva más de un día sin copia, el programa avisa.
+
+**Sin el `PIN_PEPPER` que tenía el servidor al crearlas, esas copias no se pueden abrir.** Guárdalo en un gestor de contraseñas y en papel, fuera del equipo. Si algún día lo cambias, conserva también el anterior.
+
+Para activarla:
+
+1. En Cloudflare crea un cubo privado solo para respaldos, distinto del de las fotos.
+2. En la configuración del cubo agrega una regla de bloqueo de 30 días, para que nadie pueda borrar ni reemplazar copias recientes, y una regla de ciclo de vida que las elimine a los 90 días. Ese plazo debe ser mayor que los días de retención del programa.
+3. Crea una llave con permiso **Object Read & Write** limitada a ese cubo.
+4. Ejecuta `powershell -File scripts/local-server/save-cloud-backup-key.ps1`, agrega a `.env` la línea que muestra y reinicia la API.
+
+El programa nunca borra copias del cubo, aunque elimines el respaldo en Administración.
+
+Para recuperar una copia, en este equipo o en otro con el mismo `PIN_PEPPER` en `.env`:
+
+```powershell
+# Lista las copias
+node scripts/recover-cloud-backup.mjs
+
+# Descarga y descifra una; también acepta un archivo .enc bajado desde Cloudflare
+node scripts/recover-cloud-backup.mjs <respaldo.sql> <carpeta>
+```
+
+El comando no toca la base. Restaura después el `.sql` desde Administración > Respaldos y bórralo al terminar, porque ya no está cifrado.
+
+En una API de ensayo deja vacío `BACKUP_R2_CREDENTIAL_FILE`.
+
 ## Entrada con PIN
 
 El PIN abre sesión sólo en el servidor del negocio. En la nube (`SYNC_ROLE=receiver` o Heroku) se entra con usuario y contraseña. Allí el PIN sirve únicamente para que un responsable autorice una acción dentro de una sesión abierta.

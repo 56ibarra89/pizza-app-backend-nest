@@ -75,6 +75,7 @@ describe('BackupsService restore safeguards (H03)', () => {
       getByIdOrDefault: jest.fn().mockResolvedValue({ data: {} }),
     };
     const cloudProvider = {
+      list: jest.fn().mockResolvedValue([]),
       upload: jest.fn().mockResolvedValue(undefined),
       delete: jest.fn().mockResolvedValue(undefined),
     };
@@ -432,6 +433,16 @@ describe('BackupsService restore safeguards (H03)', () => {
     expect(deletedCount).toBe(1);
     expect(fs.existsSync(oldSafety)).toBe(true);
     expect(fs.existsSync(oldAuto)).toBe(false);
+
+    // En el segundo destino solo se depuran las copias propias y vencidas
+    cloudProvider.delete.mockResolvedValue(true);
+    cloudProvider.list.mockResolvedValue([
+      { filename: 'backup-auto_vieja.sql', sizeBytes: 1, updatedAt: fortyDaysAgo },
+      { filename: 'backup-auto_nueva.sql', sizeBytes: 1, updatedAt: new Date() },
+      { filename: 'contabilidad.sql', sizeBytes: 1, updatedAt: fortyDaysAgo },
+    ]);
+    await service.cleanExpiredBackups();
+    expect(cloudProvider.delete.mock.calls).toEqual([['backup-auto_vieja.sql']]);
   });
 
   function dumpWith(content: string) {

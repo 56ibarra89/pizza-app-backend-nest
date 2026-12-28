@@ -42,7 +42,9 @@ import { ProductPhotoRepository } from '../products/interfaces/product-photo.rep
 import { WriteAuthorityService } from '../sync/services/write-authority.service';
 import {
   findDumpVersionMismatch,
+  getBackupStorageDir,
   isCompleteSqlDump,
+  isOwnBackupFilename,
   isSqlBackupFilename,
   MAX_BACKUP_UPLOAD_BYTES,
   MAX_BACKUP_UPLOAD_MB,
@@ -97,9 +99,7 @@ export class BackupsService implements OnModuleInit {
   ] as const;
 
   private readonly logger = new Logger(BackupsService.name);
-  private readonly storageDir =
-    process.env.BACKUP_STORAGE_DIR?.trim() ||
-    path.join(process.cwd(), 'storage', 'backups');
+  private readonly storageDir = getBackupStorageDir();
   private lastCronExecutionKey: string | null = null;
   private lastDiskMonitorHourKey: string | null = null;
   private isRestoreInProgress = false;
@@ -1184,6 +1184,16 @@ export class BackupsService implements OnModuleInit {
         }
       } catch (err) {
         this.logger.warn(`No se pudo verificar retención para ${file}: ${err}`);
+      }
+    }
+
+    // El segundo destino guarda los mismos días. Allí puede haber archivos ajenos.
+    for (const { filename, updatedAt } of await this.cloudProvider.list()) {
+      if (!isOwnBackupFilename(filename) || updatedAt.getTime() >= cutoffTime) {
+        continue;
+      }
+      if (await this.cloudProvider.delete(filename)) {
+        this.logger.log(`Depurada la réplica vencida: ${filename}`);
       }
     }
 

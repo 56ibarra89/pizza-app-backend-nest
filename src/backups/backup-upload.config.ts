@@ -25,6 +25,18 @@ export function isSqlBackupFilename(filename: unknown): filename is string {
   );
 }
 
+/** Copias que crea este programa. Excluye las importadas y las previas a una restauración. */
+export function isOwnBackupFilename(filename: string): boolean {
+  return /^backup-(auto|manual|shift-close)_[\w-]+\.sql$/.test(filename);
+}
+
+export function getBackupStorageDir(): string {
+  return (
+    process.env.BACKUP_STORAGE_DIR?.trim() ||
+    path.join(process.cwd(), 'storage', 'backups')
+  );
+}
+
 /** pg_dump escribe esta marca al terminar. Sin ella, la copia está truncada. */
 export async function isCompleteSqlDump(filePath: string): Promise<boolean> {
   const file = await open(filePath, 'r');
