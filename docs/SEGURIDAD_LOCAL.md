@@ -48,7 +48,9 @@ Antes de trabajar con «Solo nube», asigna contraseña a cada persona que vaya 
 
 Un administrador puede activar en **Mi cuenta > Seguridad** un segundo código para entrar en la nube. Se genera en su teléfono con Google Authenticator, Microsoft Authenticator u otra aplicación compatible (TOTP, RFC 6238). El servidor del negocio no lo pide.
 
-Se activa en el servidor del negocio y llega a la nube con la sincronización de cuentas. Los dos servidores necesitan el mismo `PIN_PEPPER`, porque la clave viaja y se guarda cifrada con él.
+Se activa en el servidor del negocio y llega a la nube con la sincronización de cuentas. Los dos servidores necesitan el mismo `PIN_PEPPER`, porque la clave viaja y se guarda cifrada con él. Si son distintos, el programa no deja activarlo y Administración > Cuentas lo avisa.
+
+Para corregirlo, copia en la nube el `PIN_PEPPER` del servidor del negocio, nunca al revés: el del negocio protege los PIN y firma los respaldos. Si `.env` tiene más de una línea `PIN_PEPPER`, vale la última. Después abre cada cuenta en **Cuentas** y guárdala para volver a enviarla.
 
 Si se pierde el teléfono:
 

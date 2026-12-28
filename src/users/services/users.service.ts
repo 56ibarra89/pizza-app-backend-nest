@@ -40,6 +40,7 @@ import {
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { getBusinessDayBounds } from '../../common/time/business-time.util';
 import { SyncOutboxWriterService } from '../../sync/services/sync-outbox-writer.service';
+import { SyncStatusService } from '../../sync/services/sync-status.service';
 
 interface PasswordResetJwtPayload {
   sub: string;
@@ -115,6 +116,7 @@ export class UsersService {
     @Optional() private readonly eventEmitter?: EventEmitter2,
     @Optional() private readonly syncOutbox?: SyncOutboxWriterService,
     @Optional() private readonly secondFactor?: SecondFactorService,
+    @Optional() private readonly syncStatus?: SyncStatusService,
   ) {}
 
   private emitSocketRevalidation(
@@ -403,7 +405,7 @@ export class UsersService {
   /** Riesgos de las cuentas y de la base que sólo un administrador puede corregir. */
   async getSecurityReview(): Promise<UserSecurityReviewDto> {
     const initialPin = process.env.SEED_ADMIN_PIN?.trim();
-    const [users, databaseRole] = await Promise.all([
+    const [users, databaseRole, sharesCredentialKey] = await Promise.all([
       this.prisma.user.findMany({
         where: { isActive: true },
         select: {
@@ -418,6 +420,7 @@ export class UsersService {
       this.prisma.$queryRaw<
         { rolsuper: boolean }[]
       >`SELECT rolsuper FROM pg_roles WHERE rolname = current_user`,
+      this.syncStatus?.sharesCredentialKey(),
     ]);
     const initialLookup = initialPin
       ? this.pinHasher.lookup(initialPin)
@@ -431,6 +434,7 @@ export class UsersService {
       adminsWithoutSecondFactor: users
         .filter((user) => user.role === 'ADMIN' && !user.secondFactorSecret)
         .map((user) => user.username),
+      cloudKeyMismatch: sharesCredentialKey === false,
       initialPinInUse:
         initialLookup !== undefined &&
         users.some((user) => user.pinLookup === initialLookup),

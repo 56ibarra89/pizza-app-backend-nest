@@ -97,6 +97,7 @@ export class SyncController {
       writeEnabled: snap?.writeEnabled ?? false,
       activeOriginId: snap?.activeOriginId ?? null,
       generation: snap?.generation ?? 1,
+      credentialKeyFingerprint: this.status.getCredentialKeyFingerprint(),
       serverTimestamp: new Date().toISOString(),
     };
   }

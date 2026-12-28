@@ -48,6 +48,8 @@ export interface RemoteAuthorityProbe {
   writeEnabled?: boolean;
   activeOriginId: string | null;
   generation: number;
+  /** Ausente en una nube con una versión anterior. */
+  credentialKeyFingerprint?: string | null;
 }
 
 export interface DiskFenceRecord {

@@ -21,6 +21,8 @@ import { WriteAuthorityService } from './write-authority.service';
 
 // La nube puede tardar en despertar tras un período sin uso.
 const PEER_PROBE_TIMEOUT_MS = 20_000;
+// Aquí alguien espera la respuesta: si no llega pronto, se trata como desconocida.
+const CREDENTIAL_KEY_PROBE_TIMEOUT_MS = 5_000;
 
 export function evaluateCheckpointFreshness(params: {
   lastBatchReceivedAt: Date | null;
@@ -100,7 +102,7 @@ export class SyncStatusService {
       activeOriginId: authority?.activeOriginId ?? null,
       generation: authority?.generation ?? this.syncConfig.getGeneration(),
       supportedEntityTypes: [...SYNC_ENTITY_TYPES],
-      pinPepperFingerprint: this.pinHasher?.pepperFingerprint() ?? null,
+      pinPepperFingerprint: this.getCredentialKeyFingerprint(),
       checkpoint: checkpoint
         ? {
             contiguousSequence: checkpoint.contiguousSequence,
@@ -113,13 +115,35 @@ export class SyncStatusService {
     };
   }
 
-  /** Sólo el local conoce la dirección de la nube; en la nube responde `configured: false`. */
-  async getPeerStatus(): Promise<SyncPeerStatusDto> {
-    const configured = Boolean(
+  getCredentialKeyFingerprint(): string | null {
+    return this.pinHasher?.pepperFingerprint() ?? null;
+  }
+
+  /**
+   * Con un PIN_PEPPER distinto, la nube descarta los PIN y el código del teléfono.
+   * `null` si no hay nube, no responde o es de una versión anterior.
+   */
+  async sharesCredentialKey(): Promise<boolean | null> {
+    const own = this.getCredentialKeyFingerprint();
+    if (!own || !this.isPeerConfigured()) return null;
+    const remote = await this.writeAuthority
+      ?.probeRemoteAuthority(CREDENTIAL_KEY_PROBE_TIMEOUT_MS)
+      .catch(() => null);
+    if (!remote?.credentialKeyFingerprint) return null;
+    return remote.credentialKeyFingerprint === own;
+  }
+
+  private isPeerConfigured(): boolean {
+    return Boolean(
       this.writeAuthority &&
       this.syncConfig.getRemoteBaseUrl() &&
       this.syncConfig.getSharedToken(),
     );
+  }
+
+  /** Sólo el local conoce la dirección de la nube; en la nube responde `configured: false`. */
+  async getPeerStatus(): Promise<SyncPeerStatusDto> {
+    const configured = this.isPeerConfigured();
     const remote = configured
       ? await this.writeAuthority
           ?.probeRemoteAuthority(PEER_PROBE_TIMEOUT_MS)

@@ -26,6 +26,7 @@ describe('SecondFactorService', () => {
     secondFactorRecovery: string[];
   };
   let passwordHash: string | undefined;
+  let sharesCredentialKey: boolean | null;
 
   const create = () => {
     const repo = {
@@ -70,6 +71,9 @@ describe('SecondFactorService', () => {
         verify: (value: string) => Promise.resolve(value === 'Correcta1!'),
       } as never,
       repo as never,
+      {
+        sharesCredentialKey: () => Promise.resolve(sharesCredentialKey),
+      } as never,
     );
     return { service, repo };
   };
@@ -81,6 +85,7 @@ describe('SecondFactorService', () => {
     delete process.env.DYNO;
     process.env.SYNC_ROLE = 'sender';
     passwordHash = 'hash';
+    sharesCredentialKey = true;
     row = {
       secondFactorSecret: null,
       secondFactorLastStep: null,
@@ -89,6 +94,18 @@ describe('SecondFactorService', () => {
   });
   afterAll(() => {
     process.env = initialEnv;
+  });
+
+  it('no se activa si la nube no podría leerlo, pero sí sin conexión', async () => {
+    const { service } = create();
+    sharesCredentialKey = false;
+    await expect(service.prepare('u1', 'Correcta1!')).rejects.toBeInstanceOf(
+      ConflictException,
+    );
+    sharesCredentialKey = null;
+    await expect(service.prepare('u1', 'Correcta1!')).resolves.toHaveProperty(
+      'secret',
+    );
   });
 
   it('preparar no guarda nada y exige la contraseña', async () => {

@@ -192,6 +192,30 @@ describe('Estado del otro servidor', () => {
     });
   });
 
+  it('compara la clave interna sin revelarla', async () => {
+    const shares = (remote: unknown, env: Record<string, string> = {}) =>
+      new SyncStatusService(
+        {} as never,
+        config(env),
+        {} as never,
+        { probeRemoteAuthority: () => remote } as never,
+        { pepperFingerprint: () => 'huella' } as never,
+      ).sharesCredentialKey();
+    const cloud = (credentialKeyFingerprint?: string) =>
+      Promise.resolve({ credentialKeyFingerprint });
+
+    await expect(shares(cloud('huella'))).resolves.toBe(true);
+    await expect(shares(cloud('otra'))).resolves.toBe(false);
+    // Una nube anterior, sin internet o sin nube no son un error de configuración.
+    await expect(shares(cloud())).resolves.toBeNull();
+    await expect(
+      shares(Promise.reject(new Error('sin internet'))),
+    ).resolves.toBeNull();
+    await expect(
+      shares(cloud('otra'), { SYNC_REMOTE_URL: '' }),
+    ).resolves.toBeNull();
+  });
+
   it('distingue sin conexión de sin configurar', async () => {
     const probe = jest.fn().mockRejectedValue(new Error('sin internet'));
     await expect(status(probe)).resolves.toMatchObject({

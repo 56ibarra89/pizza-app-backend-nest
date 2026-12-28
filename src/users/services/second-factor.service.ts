@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -23,6 +24,7 @@ import {
   sealSecondFactorSecret,
 } from '../../common/security/second-factor';
 import { PrismaService } from '../../prisma/prisma.service';
+import { SyncStatusService } from '../../sync/services/sync-status.service';
 import type {
   DisableSecondFactorDto,
   EnableSecondFactorDto,
@@ -43,6 +45,7 @@ export class SecondFactorService {
     private readonly prisma: PrismaService,
     private readonly hasher: PasswordHasherService,
     @Inject(USERS_REPOSITORY) private readonly repo: IUsersRepository,
+    @Optional() private readonly syncStatus?: SyncStatusService,
   ) {
     this.key = deriveSecondFactorKey(
       requireSecuritySecret(config, 'PIN_PEPPER'),
@@ -53,6 +56,12 @@ export class SecondFactorService {
   async prepare(userId: string, currentPassword: string) {
     const user = await this.requirePassword(userId, currentPassword);
     this.assertInactive(user.secondFactorEnabled);
+    // Sin conexión se permite: Cuentas avisa después si las claves son distintas.
+    if ((await this.syncStatus?.sharesCredentialKey()) === false) {
+      throw new ConflictException(
+        'La nube no podría pedir este código: su clave interna (PIN_PEPPER) es distinta a la de este servidor. Pide a quien instala el sistema que las iguale.',
+      );
+    }
     const secret = generateSecondFactorSecret();
     // El nombre incluye "secret" para que la auditoría lo oculte: el enlace contiene la clave.
     return { secret, secretUri: buildSecondFactorUri(secret, user.username) };

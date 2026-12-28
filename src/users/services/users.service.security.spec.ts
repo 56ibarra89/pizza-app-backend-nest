@@ -421,6 +421,7 @@ describe('UsersService security boundaries', () => {
         activeAdmins: 1,
         usersWithoutPassword: ['111222'],
         adminsWithoutSecondFactor: ['ana'],
+        cloudKeyMismatch: false,
         initialPinInUse: true,
         databaseSuperuser: true,
       });
