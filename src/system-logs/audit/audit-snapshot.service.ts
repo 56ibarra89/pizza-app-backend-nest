@@ -1,5 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  CATEGORY_AUDIT_INCLUDE,
+  EXTRA_AUDIT_INCLUDE,
+  PRODUCT_AUDIT_INCLUDE,
+  type CatalogRecord,
+  type CatalogTarget,
+} from './catalog-audit';
 
 export interface AuditSnapshot {
   entity: string;
@@ -18,6 +25,41 @@ export class AuditSnapshotService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  /** Estado completo de un producto, categoría o extra. Nunca interrumpe la operación. */
+  async captureCatalog(
+    { entity }: CatalogTarget,
+    id?: string,
+  ): Promise<CatalogRecord | undefined> {
+    if (!id) return undefined;
+    const where = { id };
+    try {
+      if (entity === 'product') {
+        const row = await this.prisma.product.findUnique({
+          where,
+          include: PRODUCT_AUDIT_INCLUDE,
+        });
+        return row ? { entity, row } : undefined;
+      }
+      if (entity === 'category') {
+        const row = await this.prisma.category.findUnique({
+          where,
+          include: CATEGORY_AUDIT_INCLUDE,
+        });
+        return row ? { entity, row } : undefined;
+      }
+      const row = await this.prisma.categoryExtra.findUnique({
+        where,
+        include: EXTRA_AUDIT_INCLUDE,
+      });
+      return row ? { entity, row } : undefined;
+    } catch (error: unknown) {
+      this.logger.warn(
+        `No se pudo leer ${entity}/${id} para la auditoría: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  }
+
   async capture(
     module: string,
     segments: string[],
@@ -25,40 +67,12 @@ export class AuditSnapshotService {
     shouldReadBefore: boolean,
   ): Promise<AuditSnapshot> {
     const id = typeof params.id === 'string' ? params.id : undefined;
-    const extraId =
-      typeof params.extraId === 'string' ? params.extraId : undefined;
-    const entityId = extraId ?? id;
     let entity = module;
 
-    if (!shouldReadBefore || !entityId) return { entity, entityId };
+    if (!shouldReadBefore || !id) return { entity, entityId: id };
 
     try {
       switch (module) {
-        case 'products':
-          if (segments.includes('extras') && extraId) {
-            entity = 'category-extra';
-            return {
-              entity,
-              entityId: extraId,
-              before: await this.prisma.categoryExtra.findUnique({
-                where: { id: extraId },
-              }),
-            };
-          }
-          if (segments.includes('categories')) {
-            entity = 'category';
-            return {
-              entity,
-              entityId: id,
-              before: await this.prisma.category.findUnique({ where: { id } }),
-            };
-          }
-          entity = 'product';
-          return {
-            entity,
-            entityId: id,
-            before: await this.prisma.product.findUnique({ where: { id } }),
-          };
         case 'customers':
           entity = 'customer';
           return {
@@ -162,7 +176,7 @@ export class AuditSnapshotService {
           };
         case 'promotions': {
           const promotionId = numericId(id);
-          if (promotionId === undefined) return { entity, entityId };
+          if (promotionId === undefined) return { entity, entityId: id };
           if (segments.includes('happy-hours')) {
             entity = 'happy-hour';
             return {
@@ -207,10 +221,10 @@ export class AuditSnapshotService {
       }
     } catch (error: unknown) {
       this.logger.warn(
-        `No se pudo obtener el estado anterior de ${module}/${entityId}: ${error instanceof Error ? error.message : String(error)}`,
+        `No se pudo obtener el estado anterior de ${module}/${id}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
 
-    return { entity, entityId };
+    return { entity, entityId: id };
   }
 }

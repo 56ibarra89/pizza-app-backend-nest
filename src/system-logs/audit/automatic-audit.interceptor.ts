@@ -8,17 +8,30 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { Request, Response } from 'express';
-import { catchError, concatMap, from, Observable, tap, throwError } from 'rxjs';
+import { catchError, concatMap, from, Observable, throwError } from 'rxjs';
 import type { AuthenticatedUser } from '../../common/interfaces/authenticated-user.interface';
 import { toAuditJson } from './audit-value.util';
-import { AuditSnapshotService } from './audit-snapshot.service';
+import {
+  AuditSnapshotService,
+  type AuditSnapshot,
+} from './audit-snapshot.service';
 import { AuditWriteQueueService } from './audit-write-queue.service';
+import {
+  catalogChanges,
+  catalogFailure,
+  catalogSummary,
+  resolveCatalogTarget,
+  type CatalogAuditChange,
+  type CatalogRecord,
+  type CatalogTarget,
+} from './catalog-audit';
 import {
   compactOrderAuditSnapshot,
   operationalOrderAuditFields,
 } from './order-audit-fields';
 
 type AuthenticatedRequest = Request & { user?: AuthenticatedUser };
+type Snapshot = AuditSnapshot & { catalog?: CatalogRecord };
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const NON_ENTITY_SEGMENTS = new Set(['api', 'v1', 'v2']);
@@ -63,9 +76,13 @@ function resolveOperation(
 function resolveEntityId(
   request: AuthenticatedRequest,
   responseBody?: unknown,
+  created = false,
 ): string | undefined {
   const params = request.params as Record<string, unknown>;
-  const preferredParam = ['id', 'orderId', 'userId', 'productId', 'shiftId']
+  // Al crear, los parámetros identifican al padre: /categories/:id/extras.
+  const preferredParam = (
+    created ? [] : ['id', 'orderId', 'userId', 'productId', 'shiftId']
+  )
     .map((key) => params?.[key])
     .find((value) => typeof value === 'string' || typeof value === 'number');
   if (preferredParam !== undefined) return String(preferredParam);
@@ -90,6 +107,18 @@ function resolveIp(request: Request): string | undefined {
   if (typeof forwarded === 'string') return forwarded.split(',')[0].trim();
   if (Array.isArray(forwarded)) return forwarded[0];
   return request.ip || request.socket.remoteAddress;
+}
+
+/** Las validaciones guardan el motivo en la respuesta, no en el mensaje. */
+function failureReason(error: unknown): string {
+  if (!(error instanceof HttpException)) return 'error interno';
+  const response = error.getResponse();
+  const message =
+    typeof response === 'object' && 'message' in response
+      ? response.message
+      : response;
+  if (Array.isArray(message)) return message.join('; ');
+  return typeof message === 'string' ? message : error.message;
 }
 
 @Injectable()
@@ -151,25 +180,47 @@ export class AutomaticAuditInterceptor implements NestInterceptor {
 
     response.setHeader('X-Request-Id', requestId);
 
-    return from(
-      this.snapshots.capture(
-        module,
-        segments,
-        request.params,
-        operation !== 'CREATE',
-      ),
-    ).pipe(
+    const catalogTarget =
+      module === 'products'
+        ? resolveCatalogTarget(method, segments, request.params)
+        : undefined;
+    const snapshot$: Promise<Snapshot> = catalogTarget
+      ? this.snapshots
+          .captureCatalog(catalogTarget, catalogTarget.id)
+          .then((catalog) => ({
+            entity: catalogTarget.entity,
+            entityId: catalogTarget.id,
+            before: catalog?.row,
+            catalog,
+          }))
+      : this.snapshots.capture(
+          module,
+          segments,
+          request.params,
+          operation !== 'CREATE',
+        );
+
+    return from(snapshot$).pipe(
       concatMap((snapshot) =>
         next.handle().pipe(
-          tap((responseBody) => {
+          concatMap(async (responseBody: unknown) => {
+            const entityId =
+              snapshot.entityId ??
+              resolveEntityId(request, responseBody, Boolean(catalogTarget));
+            const catalog =
+              catalogTarget &&
+              (await this.describeCatalog(
+                catalogTarget,
+                snapshot.catalog,
+                entityId,
+              ));
             const enqueued = this.auditQueue.enqueue({
               user: request.user!,
               action,
               module,
               operation,
               entity: snapshot.entity,
-              entityId:
-                snapshot.entityId ?? resolveEntityId(request, responseBody),
+              entityId,
               source,
               requestId,
               ipAddress: resolveIp(request),
@@ -181,11 +232,16 @@ export class AutomaticAuditInterceptor implements NestInterceptor {
               durationMs: Date.now() - startedAt,
               before: serializeSnapshot(snapshot.before),
               after: serializeSnapshot(responseBody),
-              metadata: toAuditJson({ requestedChanges: requestBody }),
+              metadata: toAuditJson({
+                requestedChanges: requestBody,
+                ...(catalog && { changes: catalog.changes }),
+              }),
+              details: catalog?.details,
             });
             if (!enqueued) {
               this.logger.error(`No se pudo encolar la auditoría ${requestId}`);
             }
+            return responseBody;
           }),
           catchError((error: unknown) => {
             const statusCode =
@@ -214,6 +270,9 @@ export class AutomaticAuditInterceptor implements NestInterceptor {
                     ? { name: error.name, message: error.message }
                     : String(error),
               }),
+              details: snapshot.catalog
+                ? catalogFailure(snapshot.catalog, failureReason(error))
+                : undefined,
             });
             if (!enqueued) {
               this.logger.error(
@@ -225,5 +284,32 @@ export class AutomaticAuditInterceptor implements NestInterceptor {
         ),
       ),
     );
+  }
+
+  /** Compara el catálogo antes y después. Si no puede, queda el registro básico. */
+  private async describeCatalog(
+    target: CatalogTarget,
+    before: CatalogRecord | undefined,
+    entityId: string | undefined,
+  ): Promise<{ changes: CatalogAuditChange[]; details?: string } | undefined> {
+    try {
+      const after = target.removes
+        ? undefined
+        : await this.snapshots.captureCatalog(target, entityId);
+      if ((target.id && !before) || (!target.removes && !after)) {
+        return undefined;
+      }
+      const changes = catalogChanges(before, after);
+      return {
+        changes,
+        details: catalogSummary(target, changes, before, after),
+      };
+    } catch (error: unknown) {
+      // El cambio ya se guardó: un fallo aquí no debe convertirlo en error.
+      this.logger.error(
+        `No se pudo comparar ${target.entity}/${entityId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
   }
 }

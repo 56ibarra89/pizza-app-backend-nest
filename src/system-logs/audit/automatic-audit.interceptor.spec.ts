@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import type { CallHandler, ExecutionContext } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { lastValueFrom, of, throwError } from 'rxjs';
@@ -33,14 +34,38 @@ describe('AutomaticAuditInterceptor', () => {
   const enqueue = jest.fn().mockReturnValue(true);
   const queue = { enqueue } as unknown as AuditWriteQueueService;
   const capture = jest.fn().mockResolvedValue({
-    entity: 'product',
-    entityId: 'product-id',
-    before: { id: 'product-id', name: 'Pizza anterior' },
+    entity: 'order',
+    entityId: 'ord-1',
+    before: { id: 'ord-1' },
   });
-  const snapshots = { capture } as unknown as AuditSnapshotService;
+  const productRecord = (name: string, price: number) => ({
+    entity: 'product',
+    row: {
+      id: 'product-id',
+      name,
+      isActive: true,
+      isCombo: false,
+      comboPrice: null,
+      category: { label: 'Pizzas' },
+      prices: [{ size: 'único', price: new Prisma.Decimal(price) }],
+      photo: null,
+      comboGroups: [],
+    },
+  });
+  const captureCatalog = jest.fn();
+  const snapshots = {
+    capture,
+    captureCatalog,
+  } as unknown as AuditSnapshotService;
   const interceptor = new AutomaticAuditInterceptor(queue, snapshots);
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    captureCatalog
+      .mockReset()
+      .mockResolvedValueOnce(productRecord('Pizza anterior', 200))
+      .mockResolvedValueOnce(productRecord('Pizza', 250));
+  });
 
   it('registra automáticamente una modificación autenticada y protege secretos', async () => {
     const { context, response } = createContext();
@@ -63,10 +88,19 @@ describe('AutomaticAuditInterceptor', () => {
         entityId: 'product-id',
         source: 'INTERFACE',
         success: true,
-        before: { id: 'product-id', name: 'Pizza anterior' },
+        before: expect.objectContaining({
+          name: 'Pizza anterior',
+          prices: [{ size: 'único', price: 200 }],
+        }) as unknown,
+        details:
+          'Pizza anterior · Nombre: Pizza anterior → Pizza · Precio: C$ 200.00 → C$ 250.00',
         user: { id: 'user-id', username: 'admin', role: 'admin' },
         metadata: {
           requestedChanges: { name: 'Pizza', password: '[PROTEGIDO]' },
+          changes: [
+            { field: 'Nombre', before: 'Pizza anterior', after: 'Pizza' },
+            { field: 'Precio', before: 'C$ 200.00', after: 'C$ 250.00' },
+          ],
         },
       }),
     );
@@ -90,6 +124,63 @@ describe('AutomaticAuditInterceptor', () => {
         action: 'PRODUCTS_DELETE',
         operation: 'DELETE',
         success: false,
+      }),
+    );
+  });
+
+  it('no convierte en error un cambio guardado si falla la comparación', async () => {
+    const { context } = createContext();
+    captureCatalog
+      .mockReset()
+      .mockResolvedValueOnce(productRecord('Pizza', 200))
+      .mockRejectedValueOnce(new Error('sin conexión'));
+    const saved = { id: 'product-id' };
+
+    await expect(
+      lastValueFrom(
+        interceptor.intercept(context, { handle: () => of(saved) }),
+      ),
+    ).resolves.toBe(saved);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ success: true, details: undefined }),
+    );
+  });
+
+  it('explica por qué no se guardó un cambio rechazado', async () => {
+    const { context } = createContext();
+    const error = new BadRequestException(['El precio no es válido']);
+
+    await expect(
+      lastValueFrom(
+        interceptor.intercept(context, {
+          handle: () => throwError(() => error),
+        }),
+      ),
+    ).rejects.toBe(error);
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        success: false,
+        details: 'Pizza anterior · No se guardó: El precio no es válido',
+      }),
+    );
+  });
+
+  it('identifica el extra creado y no su categoría', async () => {
+    const { context } = createContext({
+      method: 'POST',
+      originalUrl: '/products/categories/cat-1/extras',
+      params: { id: 'cat-1' },
+    });
+    captureCatalog.mockReset().mockResolvedValueOnce(undefined);
+
+    await lastValueFrom(
+      interceptor.intercept(context, { handle: () => of({ id: 'extra-1' }) }),
+    );
+    expect(enqueue).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entity: 'category-extra',
+        entityId: 'extra-1',
       }),
     );
   });

@@ -29,6 +29,8 @@ export interface AutomaticAuditParams {
   before?: Prisma.InputJsonValue;
   after?: Prisma.InputJsonValue;
   metadata?: Prisma.InputJsonValue;
+  /** Resumen legible. Sin él se guarda la operación y su ruta. */
+  details?: string;
 }
 
 @Injectable()
@@ -65,7 +67,9 @@ export class SystemLogsService {
       user: params.user.username,
       role: params.user.role,
       action: params.action,
-      details: `${params.operation} ${params.route} (${params.statusCode})`,
+      details:
+        params.details ??
+        `${params.operation} ${params.route} (${params.statusCode})`,
       level: params.success ? undefined : 'ERROR',
       module: params.module,
       operation: params.operation,
